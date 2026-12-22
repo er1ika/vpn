@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- До Android 8.1 кнопки навигации всегда белые и на светлом фоне пропали бы. -->
+    <style name="AppTheme" parent="LightTheme">
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:navigationBarColor">@color/background</item>
+    </style>
+</resources>

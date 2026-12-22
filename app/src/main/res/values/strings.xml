@@ -7,14 +7,14 @@
     <string name="turn_on">Включить VPN</string>
     <string name="turn_off">Выключить VPN</string>
     <string name="hint_off">Нажмите, чтобы включить</string>
-    <string name="traffic">%1$s   ↓ %2$s   ↑ %3$s</string>
+    <string name="traffic">%1$s · ↓ %2$s · ↑ %3$s</string>
     <string name="dns_failing">DNS-сервер не отвечает. Выберите другой в настройках ниже.</string>
 
     <string name="error_no_permission">Android не разрешил включить VPN. Если в настройках телефона другой VPN отмечен как «Постоянный», отключите эту отметку.</string>
     <string name="error_start">Не удалось запустить: %1$s</string>
     <string name="error_lost">VPN остановился: %1$s</string>
 
-    <string name="dns_title">Шифрованный DNS</string>
+    <string name="dns_title">DNS-сервер</string>
     <string name="mode_title">Маскировка имён сайтов</string>
     <string name="quic_title">Отключить QUIC</string>
     <string name="quic_summary">Нужно для маскировки: видео и сайты перейдут на обычный HTTPS</string>
@@ -33,7 +33,7 @@
 
     <!-- Порядок совпадает с Settings.Dns -->
     <string-array name="dns_names">
-        <item>Автоматически</item>
+        <item>Автоматически, с шифрованием</item>
         <item>Cloudflare</item>
         <item>Google</item>
         <item>AdGuard (без рекламы)</item>

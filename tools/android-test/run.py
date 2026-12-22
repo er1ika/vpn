@@ -128,10 +128,15 @@ def main():
     wait_for("работает после смены настройки", http_works)
     check_https()
 
+    shell("input swipe 200 600 200 200")  # на маленьком экране строка ниже края
+    time.sleep(1)
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
+    time.sleep(1)
     screenshot("4-apps")
     shell("input keyevent BACK")
+    time.sleep(1)
+    shell("input swipe 200 200 200 700")
     wait_for("возврат на главный экран", lambda: "Выключить VPN" in screen())
 
     tap("Выключить VPN")
