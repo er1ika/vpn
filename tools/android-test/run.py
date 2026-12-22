@@ -91,6 +91,8 @@ def check_https():
 
 
 def https_broken():
+    # Предыдущая неудачная проверка могла ещё не закончиться.
+    shell("pkill -f HttpsCheck", check=False)
     try:
         out = shell("CLASSPATH=/data/local/tmp/check.jar app_process / HttpsCheck https://example.com/"
                     " 2>&1", check=False)
@@ -99,24 +101,35 @@ def https_broken():
     return " FAIL " in out
 
 
+def https_with_loss(ttl):
+    """HTTPS в сети, где пакеты с таким TTL теряются по дороге. Сама сеть эмулятора TTL не смотрит."""
+    rule = f"OUTPUT -p tcp --dport 443 -m ttl --ttl-eq {ttl} -j DROP"
+    shell(f"iptables -I {rule}")
+    try:
+        works = not https_broken()
+        packets = shell("iptables -nvL OUTPUT | grep -i ttl")
+        if packets.split()[0] == "0":
+            raise AssertionError(f"пакетов с TTL {ttl} не было")
+        return works
+    finally:
+        shell(f"iptables -D {rule}")
+
+
 def check_fake():
     """Проверяет на ядре Android, что повторная передача заменяет подделку настоящими данными."""
-    adb("root")
-    adb("wait-for-device")
-    rule = "OUTPUT -p tcp --dport 443 -m ttl --ttl-eq 5 -j DROP"
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Поддельный пакет" in screen())
     tap("Поддельный пакет")
     time.sleep(3)
-    # Сеть эмулятора не смотрит на TTL, поэтому подделка доходит до сервера и всё ломает.
     if not https_broken():
-        raise AssertionError("подделка не отправлена")
-    # А теперь она, как в настоящей сети, теряется по дороге.
-    shell(f"iptables -I {rule}")
-    try:
-        check_https()
-    finally:
-        shell(f"iptables -D {rule}")
+        raise AssertionError("подделка не отправлена")  # она должна была дойти до сервера
+    works = https_with_loss(5)
+    kernel = shell("uname -r")
+    print(f"::notice title=Поддельный пакет::ядро {kernel}: {'работает' if works else 'не работает'}")
+    # До 4.17 ядро может копировать данные sendfile(), и заменить их уже нельзя.
+    # Автоматический режим на таких телефонах обходится другими способами.
+    if not works and tuple(map(int, re.findall(r"\d+", kernel)[:2])) >= (4, 17):
+        raise AssertionError("вместо настоящих данных ушла подделка")
 
 
 def checked():
@@ -132,6 +145,7 @@ def tunnel_bytes():
 
 def main():
     shots.mkdir(parents=True, exist_ok=True)
+    shell("settings put global hide_error_dialogs 1")  # эмулятор медленный, система может зависать
     adb("install", "-r", sys.argv[1])
     adb("push", sys.argv[2], "/data/local/tmp/check.jar")
     api = int(shell("getprop ro.build.version.sdk"))
@@ -176,6 +190,10 @@ def main():
     time.sleep(2)
     wait_for("работает после смены настройки", http_works)
     check_https()
+    adb("root")
+    adb("wait-for-device")
+    if not https_with_loss(1):
+        raise AssertionError("потерянный пакет не отправлен повторно")
 
     check_fake()
 

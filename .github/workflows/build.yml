@@ -59,6 +59,7 @@ jobs:
         include:
           - {api: 26, profile: Nexus One}
           - {api: 28, profile: Nexus One}
+          - {api: 30, profile: pixel_6}
           - {api: 34, profile: pixel_6}
     steps:
       - uses: actions/checkout@v5
