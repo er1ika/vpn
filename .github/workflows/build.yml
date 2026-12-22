@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
 
 jobs:
   engine:
@@ -55,7 +56,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 28, 34]
+        # Маленький экран по умолчанию и обычный современный.
+        include:
+          - {api: 26, profile: Nexus One}
+          - {api: 28, profile: Nexus One}
+          - {api: 34, profile: pixel_6}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -77,9 +82,29 @@ jobs:
           api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
+          profile: ${{ matrix.profile }}
           script: python3 tools/android-test/run.py app-debug.apk check.jar screenshots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: screenshots-${{ matrix.api }}
           path: screenshots
+      - name: ВРЕМЕННО снимки через Checks API
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install --break-system-packages -q pillow
+          for f in screenshots/*.png; do
+            python3 - "$f" <<'PY'
+          import sys, base64, io, json
+          from PIL import Image
+          i = Image.open(sys.argv[1]).convert("RGB"); w = min(i.width, 480)
+          i = i.resize((w, i.height * w // i.width))
+          for q in (80, 60, 40, 25):
+              b = io.BytesIO(); i.save(b, "JPEG", quality=q); t = base64.b64encode(b.getvalue()).decode()
+              if len(t) < 60000: break
+          json.dump({"name": "shot-${{ matrix.api }}-" + sys.argv[1].split("/")[-1], "head_sha": "${{ github.sha }}", "status": "completed", "conclusion": "neutral", "output": {"title": "shot", "summary": "shot", "text": t}}, open("p.json", "w"))
+          PY
+            gh api repos/${{ github.repository }}/check-runs --input p.json > /dev/null
+          done

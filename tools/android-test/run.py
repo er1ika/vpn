@@ -113,6 +113,12 @@ def main():
     check_https()
     time.sleep(2)
     screenshot("2-on")
+    if api >= 29:
+        shell("cmd uimode night yes")
+        time.sleep(3)
+        screenshot("2-on-dark")
+        shell("cmd uimode night no")
+        time.sleep(3)
 
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
