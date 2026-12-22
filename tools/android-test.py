@@ -40,7 +40,8 @@ def screenshot(name):
 
 
 def screen():
-    shell("uiautomator dump /sdcard/ui.xml", check=False)
+    shell("rm -f /sdcard/ui.xml")
+    last["dump"] = shell("uiautomator dump /sdcard/ui.xml 2>&1", check=False)
     return shell("cat /sdcard/ui.xml", check=False)
 
 
@@ -98,11 +99,11 @@ def main():
     if tunnel_bytes() <= before:
         raise AssertionError("ответ пришёл мимо туннеля")
     if api >= 34:
-        code = shell("curl -sS -m 20 -o /dev/null -w '%{http_code}' https://www.google.com 2>&1",
-                     check=False)
-        print("HTTPS:", code)
-        if code != "200":
-            raise AssertionError("HTTPS через туннель")
+        for site in ("example.com", "www.google.com", "github.com"):
+            command = f"curl -sSv -m 20 -o /dev/null -w '%{{http_code}}' https://{site} 2>&1"
+            last[site] = shell(command, check=False)[-400:]
+        for site in ("example.com", "www.google.com", "github.com"):
+            wait_for(f"HTTPS: {site}", lambda: last[site].endswith("200"), 1)
     time.sleep(2)
     screenshot("2-on")
 
@@ -135,6 +136,7 @@ except Exception as e:
     screenshot("failure")
     log = adb("logcat", "-d", check=False)
     (shots / "logcat.txt").write_text(log)
+    last["focus"] = shell("dumpsys window | grep mCurrentFocus", check=False)
     important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
     print("\n".join(important))
     # Аннотация видна на странице запуска без открытия журнала.
