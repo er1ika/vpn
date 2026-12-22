@@ -1,0 +1,90 @@
+name: Сборка
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Движок на настоящем TUN
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - run: |
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/classes" \
+            app/src/main/java/io/github/er1ika/localvpn/engine/*.java \
+            tools/linux-test/EngineHarness.java
+          sudo python3 tools/linux-test/run.py --java "$JAVA_HOME/bin/java" \
+            --classes "$RUNNER_TEMP/classes"
+
+  apk:
+    name: APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug 2>&1 | tee gradle.log
+        shell: bash # включает pipefail
+      - name: Показать ошибки в сводке запуска
+        if: failure()
+        run: |
+          grep -hE -A3 'error:|Error:|FAILED|went wrong' gradle.log \
+            app/build/reports/lint-results-debug.txt 2>/dev/null | head -40 \
+            | python3 -c 'import sys; print("::error title=Gradle::" + sys.stdin.read().replace("%", "%25").replace("\n", "%0A"))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-vpn
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  android:
+    name: Проверка на Android ${{ matrix.api }}
+    needs: apk
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Маленький экран по умолчанию и обычный современный.
+        include:
+          - {api: 26, profile: Nexus One}
+          - {api: 28, profile: Nexus One}
+          - {api: 34, profile: pixel_6}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: local-vpn
+      - name: Собрать клиент HTTPS для эмулятора
+        run: |
+          javac --release 8 -encoding UTF-8 -d check tools/android-test/HttpsCheck.java
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/d8" \
+            --min-api 26 --output check.jar check/HttpsCheck.class
+      - name: Разрешить аппаратное ускорение эмулятора
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: ${{ matrix.profile }}
+          script: python3 tools/android-test/run.py app-debug.apk check.jar screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.api }}
+          path: screenshots

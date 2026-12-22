@@ -1,0 +1,85 @@
+package io.github.er1ika.localvpn;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import io.github.er1ika.localvpn.engine.Desync;
+import java.util.HashSet;
+import java.util.Set;
+
+/** Настройки. Хранятся только на телефоне. */
+final class Settings {
+    /** Порядок совпадает с массивом dns_names. */
+    enum Dns {
+        AUTO("1.1.1.1", "8.8.8.8", "94.140.14.140", "1.0.0.1", "8.8.4.4", "94.140.14.141"),
+        CLOUDFLARE("1.1.1.1", "1.0.0.1"),
+        GOOGLE("8.8.8.8", "8.8.4.4"),
+        ADGUARD("94.140.14.14", "94.140.15.15"),
+        /** Серверы текущей сети, без шифрования. */
+        SYSTEM;
+
+        final String[] urls;
+
+        Dns(String... addresses) {
+            urls = new String[addresses.length];
+            for (int i = 0; i < urls.length; i++) urls[i] = "https://" + addresses[i] + "/dns-query";
+        }
+    }
+
+    /** Порядок совпадает с массивом mode_names. */
+    enum Mode {
+        AUTO(null),
+        SPLIT(Desync.SPLIT),
+        TLS_RECORD(Desync.TLS_RECORD),
+        DISORDER(Desync.DISORDER),
+        OFF(Desync.NONE);
+
+        final Desync desync;
+
+        Mode(Desync desync) {
+            this.desync = desync;
+        }
+    }
+
+    private static final String DNS = "dns";
+    private static final String MODE = "mode";
+    private static final String BLOCK_QUIC = "block_quic";
+    private static final String EXCLUDED_APPS = "excluded_apps";
+
+    private final SharedPreferences prefs;
+
+    Settings(Context context) {
+        prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    Dns dns() {
+        return Dns.valueOf(prefs.getString(DNS, Dns.AUTO.name()));
+    }
+
+    void setDns(Dns value) {
+        prefs.edit().putString(DNS, value.name()).apply();
+    }
+
+    Mode mode() {
+        return Mode.valueOf(prefs.getString(MODE, Mode.AUTO.name()));
+    }
+
+    void setMode(Mode value) {
+        prefs.edit().putString(MODE, value.name()).apply();
+    }
+
+    boolean blockQuic() {
+        return prefs.getBoolean(BLOCK_QUIC, true);
+    }
+
+    void setBlockQuic(boolean value) {
+        prefs.edit().putBoolean(BLOCK_QUIC, value).apply();
+    }
+
+    Set<String> excludedApps() {
+        return new HashSet<>(prefs.getStringSet(EXCLUDED_APPS, new HashSet<>()));
+    }
+
+    void setExcludedApps(Set<String> packages) {
+        prefs.edit().putStringSet(EXCLUDED_APPS, new HashSet<>(packages)).apply();
+    }
+}

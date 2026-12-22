@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Сквозная проверка движка на Linux: настоящий TUN, настоящий TCP-стек ядра, симулятор DPI.
+
+Нужны root, iproute2, curl, openssl и Java 22+:
+    sudo python3 tools/linux-test/run.py --java /путь/к/bin/java --classes каталог_с_классами
+
+Схема: приложение (lv-app) → TUN → движок (lv-phone) → DPI (lv-dpi) → серверы (lv-srv).
+"""
+import argparse
+import ctypes
+import hashlib
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+DIRECT = "198.51.100.1"  # сервер прямо в lv-phone: без медленного симулятора DPI
+CLONE_NEWNET = 0x40000000
+failures = []
+processes = []
+
+
+def sh(command, check=True):
+    return subprocess.run(command, shell=True, check=check, capture_output=True, text=True).stdout
+
+
+def spawn(ns, *command):
+    p = subprocess.Popen(["ip", "netns", "exec", ns, *command], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    processes.append(p)
+    line = p.stdout.readline().strip()
+    if line != "READY":
+        raise RuntimeError(f"{command[:3]}: {line}")
+    return p
+
+
+def cleanup():
+    for p in processes:
+        p.kill()
+    for ns in ("lv-app", "lv-phone", "lv-dpi", "lv-srv"):
+        sh(f"ip netns del {ns}", check=False)
+    shutil.rmtree("/etc/netns/lv-app", ignore_errors=True)
+
+
+def build_network():
+    for ns in ("lv-app", "lv-phone", "lv-dpi", "lv-srv"):
+        sh(f"ip netns add {ns} && ip -n {ns} link set lo up")
+    sh("ip link add lv-a netns lv-phone type veth peer name lv-b netns lv-dpi")
+    sh("ip link add lv-d netns lv-srv type veth peer name lv-c netns lv-dpi")
+    for ns, dev, mac in (("lv-phone", "lv-a", "0a"), ("lv-dpi", "lv-b", "0b"),
+                         ("lv-dpi", "lv-c", "0c"), ("lv-srv", "lv-d", "0d")):
+        sh(f"ip -n {ns} link set {dev} address 02:00:00:00:00:{mac} "
+           "gso_max_size 1500 gso_max_segs 1 up")
+    sh("ip -n lv-phone addr add 10.9.0.2/24 dev lv-a")
+    sh(f"ip -n lv-phone addr add {DIRECT}/32 dev lo")
+    sh("ip -n lv-phone neigh add 10.9.0.1 lladdr 02:00:00:00:00:0b dev lv-a")
+    sh("ip -n lv-phone route add 203.0.113.0/24 via 10.9.0.1")
+    sh("ip -n lv-srv addr add 10.9.1.2/24 dev lv-d")
+    sh("ip -n lv-srv neigh add 10.9.1.1 lladdr 02:00:00:00:00:0c dev lv-d")
+    sh("ip -n lv-srv route add 10.9.0.0/24 via 10.9.1.1")
+    for last in (10, 11, 12, 13, 14, 53):
+        sh(f"ip -n lv-srv addr add 203.0.113.{last}/32 dev lo")
+    os.makedirs("/etc/netns/lv-app", exist_ok=True)
+    Path("/etc/netns/lv-app/resolv.conf").write_text("nameserver 10.111.222.2\n")
+
+
+def make_certificates(d, java):
+    hosts = ("plain", "basic", "record", "strong", "dead")
+    names = ",".join(f"DNS:{h}.test" for h in hosts) + ",IP:203.0.113.53"
+    sh(f"cd {d} && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lv-test "
+       f"-addext 'subjectAltName={names}' -keyout server.key -out server.pem")
+    keytool = Path(java).parent / "keytool"
+    sh(f"{keytool} -importcert -noprompt -alias t -file {d}/server.pem -keystore {d}/trust.p12 "
+       "-storepass password -storetype PKCS12")
+
+
+class Engine:
+    def __init__(self, args, certs, mode, block_quic=True, loss=0):
+        self.p = spawn(
+            "lv-phone", args.java, "--enable-native-access=ALL-UNNAMED",
+            "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED",
+            "-Xmx256m", f"-Djavax.net.ssl.trustStore={certs}/trust.p12",
+            "-Djavax.net.ssl.trustStorePassword=password", f"-Dloss={loss}",
+            "-cp", args.classes, "EngineHarness", "lv0", mode, str(block_quic).lower(),
+            "https://203.0.113.53/dns-query")
+        sh("ip -n lv-phone link set lv0 netns lv-app")
+        sh("ip -n lv-app link set lv0 mtu 1500 up")
+        sh("ip -n lv-app addr add 10.111.222.1/30 dev lv0")
+        sh("ip -n lv-app route add default dev lv0")
+
+    def stats(self):
+        self.command("s")
+        line = self.p.stdout.readline()
+        return dict(re.findall(r"(\w+)=(\w+)", line))
+
+    def command(self, c):
+        self.p.stdin.write(c)
+        self.p.stdin.flush()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.p.kill()
+        self.p.wait()
+
+
+def check(name, action):
+    started = time.time()
+    try:
+        detail = action()
+        print(f"  ok    {name} ({time.time() - started:.1f} с{', ' + detail if detail else ''})")
+    except Exception as e:  # отчёт обо всех проверках важнее остановки на первой
+        failures.append(name)
+        print(f"  СБОЙ  {name}: {type(e).__name__}: {e}")
+    sys.stdout.flush()
+
+
+def expect(actual, wanted):
+    if actual != wanted:
+        raise AssertionError(f"получено {actual!r}, ожидалось {wanted!r}")
+
+
+def curl(host, certs, timeout=25):
+    p = subprocess.run(["ip", "netns", "exec", "lv-app", "curl", "-sS", "-m", str(timeout),
+                        "--cacert", f"{certs}/server.pem", f"https://{host}/"],
+                       capture_output=True, text=True)
+    return p.stdout or f"curl {p.returncode}"
+
+
+def dns(name, kind):
+    query = struct.pack(">HHHHHH", 0x1234, 0x100, 1, 0, 0, 0)
+    query += b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0"
+    query += struct.pack(">HH", kind, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(5)
+        s.connect(("8.8.8.8", 53))  # чужой адрес: движок обязан перехватить
+        s.send(query)
+        r = s.recv(4096)
+    expect(r[:2], b"\x12\x34")
+    return r[3] & 15, struct.unpack(">H", r[6:8])[0], r
+
+
+def connect(port, timeout=10):
+    return socket.create_connection((DIRECT, port), timeout)
+
+
+def read_all(s):
+    out = bytearray()
+    while data := s.recv(1 << 18):
+        out += data
+    return bytes(out)
+
+
+def http_get(path, pause=0):
+    with connect(8080, 60) as s:
+        s.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+        time.sleep(pause)
+        return read_all(s).split(b"\r\n\r\n", 1)[1]
+
+
+PATTERN = bytes(range(256)) * 1024
+
+
+def download(megabytes, pause=0):
+    size = megabytes << 20
+    started = time.time()
+    body = http_get(f"/bytes/{size}", pause)
+    expect(len(body), size)
+    expect(body == PATTERN * (size // len(PATTERN)), True)
+    return f"{megabytes * 8 / (time.time() - started):.0f} Мбит/с"
+
+
+def upload(megabytes):
+    data = os.urandom(1 << 20) * megabytes
+    started = time.time()
+    with connect(8080, 60) as s:
+        s.sendall(f"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {len(data)}"
+                  "\r\n\r\n".encode())
+        s.sendall(data)
+        body = read_all(s).split(b"\r\n\r\n", 1)[1]
+    expect(body.decode(), hashlib.sha256(data).hexdigest())
+    return f"{megabytes * 8 / (time.time() - started):.0f} Мбит/с"
+
+
+def dns_checks():
+    code, answers, reply = dns("PLAIN.test", 1)
+    expect((code, answers), (0, 1))
+    expect(socket.inet_ntoa(reply[-4:]), "203.0.113.10")
+    time.sleep(1.2)
+    _, _, cached = dns("plain.TEST", 1)
+    ttl = struct.unpack(">I", cached[-10:-6])[0]
+    if not 290 <= ttl <= 299:
+        raise AssertionError(f"TTL из кэша не уменьшился: {ttl}")
+    expect(dns("plain.test", 28)[:2], (0, 0))  # AAAA
+    expect(dns("plain.test", 65)[:2], (0, 0))  # HTTPS
+    expect(dns("missing.test", 1)[:2], (3, 0))
+
+
+def refused():
+    started = time.time()
+    try:
+        connect(9).close()
+    except ConnectionRefusedError:
+        if time.time() - started > 1:
+            raise AssertionError("отказ пришёл слишком поздно")
+        return
+    raise AssertionError("соединение не должно было открыться")
+
+
+def banner():
+    with connect(2001) as s:
+        expect(s.recv(100), b"220 ready\r\n")
+        s.sendall(b"hi")
+        expect(read_all(s), b"echo hi")
+
+
+def half_close():
+    with connect(2002) as s:
+        s.sendall(b"x" * 300_000)
+        s.shutdown(socket.SHUT_WR)
+        expect(read_all(s), b"300000")
+
+
+def server_reset():
+    with connect(2003) as s:
+        s.sendall(b"x")
+        try:
+            data = s.recv(10)
+        except ConnectionResetError:
+            return
+        raise AssertionError(f"ожидался обрыв, получено {data!r}")
+
+
+def partial_hello():
+    """Начало, похожее на TLS, но без продолжения, не должно зависнуть в движке."""
+    with connect(2001) as s:
+        s.recv(100)
+        s.sendall(b"\x16\x03\x01\x02\x00\x01")
+        expect(read_all(s), b"echo \x16\x03\x01\x02\x00\x01")
+
+
+def keepalive():
+    with connect(2004) as s:
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 1)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 1)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 2)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        s.settimeout(6)
+        try:
+            s.recv(1)
+        except TimeoutError:
+            return
+        raise AssertionError("простаивающее соединение оборвалось")
+
+
+def udp_echo():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        for size in (0, 1, 1200, 1472):
+            data = os.urandom(size)
+            s.sendto(data, (DIRECT, 3001))
+            expect(s.recvfrom(2000), (data, (DIRECT, 3001)))
+
+
+def quic(blocked):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        s.connect((DIRECT, 443))
+        s.send(b"quic")
+        try:
+            result = s.recv(100)
+        except ConnectionRefusedError:
+            result = None
+        expect(result, None if blocked else b"quic")
+
+
+def parallel(count):
+    errors = []
+
+    def one():
+        try:
+            expect(len(http_get("/bytes/200000")), 200000)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=one) for _ in range(count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise AssertionError(f"{len(errors)} из {count}: {errors[0]!r}")
+
+
+def network_change(engine):
+    with connect(2004) as s:
+        engine.command("r")
+        try:
+            s.recv(1)
+        except ConnectionResetError:
+            banner()
+            return
+    raise AssertionError("старое соединение осталось открытым")
+
+
+def no_leaks(engine):
+    time.sleep(1)
+    expect(engine.stats()["connections"], "0")
+
+
+def idle_cpu(engine):
+    # Popen запускает `ip netns exec`, который заменяет себя на java: PID тот же.
+    def ticks():
+        fields = Path(f"/proc/{engine.p.pid}/stat").read_text().rsplit(") ", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+
+    before = ticks()
+    time.sleep(5)
+    percent = (ticks() - before) / os.sysconf("SC_CLK_TCK") / 5 * 100
+    if percent > 2:
+        raise AssertionError(f"{percent:.1f}% процессора в покое")
+    return f"{percent:.1f}% процессора"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--java", required=True)
+    parser.add_argument("--classes", required=True)
+    args = parser.parse_args()
+    args.java, args.classes = os.path.realpath(args.java), os.path.realpath(args.classes)
+    certs = tempfile.mkdtemp()
+    os.chmod(certs, 0o755)
+    cleanup()
+    try:
+        build_network()
+        make_certificates(certs, args.java)
+        spawn("lv-srv", sys.executable, str(HERE / "servers.py"), certs, "remote")
+        spawn("lv-phone", sys.executable, str(HERE / "servers.py"), certs, "direct")
+        spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c")
+        with open("/run/netns/lv-app") as ns:
+            # os.setns появился только в Python 3.12
+            if ctypes.CDLL(None, use_errno=True).setns(ns.fileno(), CLONE_NEWNET):
+                raise OSError(ctypes.get_errno(), "setns")
+        run_checks(args, certs)
+    finally:
+        cleanup()
+        shutil.rmtree(certs, ignore_errors=True)
+    print(f"\nСбоев: {len(failures)}" if failures else "\nВсё работает")
+    sys.exit(bool(failures))
+
+
+def run_checks(args, certs):
+    def site(host, works=True, timeout=25):
+        name = f"{host}.test {'открывается' if works else 'заблокирован'}"
+
+        def action():
+            result = curl(f"{host}.test", certs, timeout)
+            if works:
+                expect(result, f"hello {host}.test")
+            elif result not in ("curl 28", "curl 35"):  # тайм-аут или обрыв рукопожатия
+                raise AssertionError(f"ожидалась блокировка, получено {result!r}")
+
+        check(name, action)
+
+    print("Без маскировки (проверяем, что симулятор действительно блокирует)")
+    with Engine(args, certs, "NONE", block_quic=False):
+        site("plain")
+        for host in ("basic", "record", "strong"):
+            site(host, works=False, timeout=4)
+        check("QUIC разрешён", lambda: quic(blocked=False))
+
+    print("Отдельные способы")
+    with Engine(args, certs, "SPLIT"):
+        site("basic")
+        site("record", works=False, timeout=4)
+    with Engine(args, certs, "TLS_RECORD"):
+        site("record")
+        site("strong", works=False, timeout=4)
+    with Engine(args, certs, "DISORDER"):
+        site("strong")
+
+    print("Автоматический режим")
+    with Engine(args, certs, "AUTO") as engine:
+        check("DNS: шифрование, кэш, фильтр IPv6 и ECH", dns_checks)
+        for host in ("plain", "basic", "record", "strong"):
+            site(host)
+        for host in ("record", "strong"):
+            check(f"{host}.test повторно: способ запомнен",
+                  lambda h=host: expect(curl(f"{h}.test", certs, 3), f"hello {h}.test"))
+        site("dead", works=False, timeout=4)
+        check("закрытый порт сразу даёт отказ", refused)
+        check("сервер говорит первым", banner)
+        check("незавершённый ClientHello", partial_hello)
+        check("половинное закрытие", half_close)
+        check("обрыв сервером", server_reset)
+        check("keepalive", keepalive)
+        check("UDP", udp_echo)
+        check("QUIC отклоняется сразу", lambda: quic(blocked=True))
+        check("скачивание 200 МБ", lambda: download(200))
+        check("отправка 100 МБ", lambda: upload(100))
+        check("медленное приложение", lambda: download(20, pause=4))
+        check("200 соединений одновременно", lambda: parallel(200))
+        check("смена сети", lambda: network_change(engine))
+        check("все соединения закрыты", lambda: no_leaks(engine))
+        check("покой", lambda: idle_cpu(engine))
+
+    print("Потеря 2% пакетов в туннеле")
+    with Engine(args, certs, "AUTO", loss=0.02) as engine:
+        check("скачивание 20 МБ", lambda: download(20))
+        check("отправка 20 МБ", lambda: upload(20))
+        check("50 соединений одновременно", lambda: parallel(50))
+        check("все соединения закрыты", lambda: no_leaks(engine))
+
+
+main()

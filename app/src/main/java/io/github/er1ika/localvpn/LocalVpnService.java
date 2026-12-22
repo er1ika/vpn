@@ -1,0 +1,194 @@
+package io.github.er1ika.localvpn;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.VpnService;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import io.github.er1ika.localvpn.engine.DnsResolver;
+import io.github.er1ika.localvpn.engine.DohResolver;
+import io.github.er1ika.localvpn.engine.EngineConfig;
+import io.github.er1ika.localvpn.engine.PlainDnsResolver;
+import io.github.er1ika.localvpn.engine.Route;
+import io.github.er1ika.localvpn.engine.VpnEngine;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.util.Collections;
+import java.util.List;
+
+/** Держит VPN включённым. Всё, что видит экран приложения, лежит в статических полях. */
+public final class LocalVpnService extends VpnService {
+    private static final String ACTION_STOP = "io.github.er1ika.localvpn.STOP";
+    private static final String CHANNEL = "status";
+    private static final int NOTIFICATION = 1;
+
+    /** Не null, пока VPN включён. */
+    static volatile VpnEngine engine;
+    static volatile long startedAt;
+    /** Почему VPN остановился, или null, если его выключил пользователь. */
+    static volatile String error;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private ConnectivityManager connectivity;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile Network network;
+
+    /** Включает VPN, а если он уже включён — применяет новые настройки. */
+    static void start(Context context) {
+        context.startForegroundService(new Intent(context, LocalVpnService.class));
+    }
+
+    static void stop(Context context) {
+        context.startService(new Intent(context, LocalVpnService.class).setAction(ACTION_STOP));
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        connectivity = getSystemService(ConnectivityManager.class);
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network available) {
+                Network previous = network;
+                network = available;
+                VpnEngine current = engine;
+                if (previous != null && !previous.equals(available) && current != null) {
+                    current.onNetworkChanged();
+                }
+            }
+        };
+        // Само приложение исключено из VPN, поэтому видит здесь настоящую сеть: Wi-Fi или сотовую.
+        connectivity.registerDefaultNetworkCallback(networkCallback);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            shutDown(null);
+            return START_NOT_STICKY;
+        }
+        // Сюда же приходит система: режим «Постоянный VPN» и перезапуск после нехватки памяти.
+        try {
+            startForeground(NOTIFICATION, notification());
+            startEngine();
+            return START_STICKY;
+        } catch (IOException | RuntimeException e) {
+            shutDown(getString(R.string.error_start, describe(e)));
+            return START_NOT_STICKY;
+        }
+    }
+
+    private void startEngine() throws IOException {
+        Settings settings = new Settings(this);
+        Builder builder = new Builder()
+                .setSession(getString(R.string.app_name))
+                .setMtu(EngineConfig.MTU)
+                .addAddress(EngineConfig.TUN_ADDRESS, 30)
+                .addDnsServer(EngineConfig.DNS_ADDRESS)
+                .addRoute(EngineConfig.DNS_ADDRESS, 32)
+                .setConfigureIntent(openApp());
+        for (Route route : Route.all()) builder.addRoute(route.address, route.prefix);
+        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false); // лимит — как у самой сети
+        exclude(builder, getPackageName()); // иначе трафик движка вернулся бы в него же
+        for (String app : settings.excludedApps()) exclude(builder, app);
+
+        ParcelFileDescriptor descriptor = builder.establish();
+        if (descriptor == null) throw new IOException(getString(R.string.error_no_permission));
+        AndroidTun tun = new AndroidTun(descriptor);
+        VpnEngine next = new VpnEngine(tun,
+                new EngineConfig(settings.mode().desync, settings.blockQuic()),
+                resolver(settings.dns()), new AndroidTtl(), this::onTunnelLost);
+        // Новый туннель уже заменил старый, поэтому при смене настроек трафик не идёт мимо VPN.
+        VpnEngine previous = engine;
+        next.start();
+        engine = next;
+        if (previous == null) startedAt = SystemClock.elapsedRealtime();
+        else previous.stop();
+        error = null;
+    }
+
+    private static void exclude(Builder builder, String app) {
+        try {
+            builder.addDisallowedApplication(app);
+        } catch (PackageManager.NameNotFoundException removed) {
+            // Приложение удалили после того, как внесли в исключения.
+        }
+    }
+
+    private DnsResolver resolver(Settings.Dns dns) {
+        return dns == Settings.Dns.SYSTEM
+                ? new PlainDnsResolver(this::systemDnsServers) : new DohResolver(dns.urls);
+    }
+
+    private List<InetAddress> systemDnsServers() {
+        LinkProperties link = connectivity.getLinkProperties(network);
+        return link == null ? Collections.emptyList() : link.getDnsServers();
+    }
+
+    private void onTunnelLost(Throwable cause) {
+        main.post(() -> shutDown(getString(R.string.error_lost,
+                cause == null ? "" : describe(cause))));
+    }
+
+    private static String describe(Throwable e) {
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+    }
+
+    /** Пользователь выключил VPN в настройках Android или включил другой. */
+    @Override
+    public void onRevoke() {
+        shutDown(null);
+    }
+
+    private void shutDown(String reason) {
+        error = reason;
+        stopEngine();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private static void stopEngine() {
+        VpnEngine current = engine;
+        engine = null;
+        if (current != null) current.stop();
+    }
+
+    @Override
+    public void onDestroy() {
+        connectivity.unregisterNetworkCallback(networkCallback);
+        stopEngine();
+        super.onDestroy();
+    }
+
+    private PendingIntent openApp() {
+        return PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private Notification notification() {
+        getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(
+                CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW));
+        PendingIntent stop = PendingIntent.getService(this, 0,
+                new Intent(this, LocalVpnService.class).setAction(ACTION_STOP),
+                PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_shield)
+                .setContentTitle(getString(R.string.notification_text))
+                .setContentIntent(openApp())
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(
+                        null, getString(R.string.turn_off), stop).build())
+                .build();
+    }
+}

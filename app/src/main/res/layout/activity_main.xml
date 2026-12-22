@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <ImageButton
+            android:id="@+id/power"
+            android:layout_width="152dp"
+            android:layout_height="152dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="36dp"
+            android:background="@drawable/power_button"
+            android:contentDescription="@string/turn_on"
+            android:src="@drawable/ic_power"
+            android:tint="@color/power_tint" />
+
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
+            android:textColor="@color/text"
+            android:textSize="24sp" />
+
+        <TextView
+            android:id="@+id/details"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:minLines="2"
+            android:textColor="@color/text_secondary"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:background="@drawable/card"
+            android:clipToOutline="true"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/dns_row"
+                style="@style/Row">
+
+                <TextView
+                    style="@style/RowTitle"
+                    android:text="@string/dns_title" />
+
+                <TextView
+                    android:id="@+id/dns_value"
+                    style="@style/RowSummary" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/mode_row"
+                style="@style/Row">
+
+                <TextView
+                    style="@style/RowTitle"
+                    android:text="@string/mode_title" />
+
+                <TextView
+                    android:id="@+id/mode_value"
+                    style="@style/RowSummary" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/quic_row"
+                style="@style/Row"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="16dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/RowTitle"
+                        android:text="@string/quic_title" />
+
+                    <TextView
+                        style="@style/RowSummary"
+                        android:text="@string/quic_summary" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/quic_switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/quic_title" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/apps_row"
+                style="@style/Row">
+
+                <TextView
+                    style="@style/RowTitle"
+                    android:text="@string/apps_title" />
+
+                <TextView
+                    android:id="@+id/apps_value"
+                    style="@style/RowSummary" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:text="@string/about"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
+    </LinearLayout>
+</ScrollView>
