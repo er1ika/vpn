@@ -1,0 +1,190 @@
+package io.github.er1ika.localvpn;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.VpnService;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.format.DateUtils;
+import android.text.format.Formatter;
+import android.view.View;
+import android.widget.ImageButton;
+import android.widget.Switch;
+import android.widget.TextView;
+import io.github.er1ika.localvpn.engine.VpnEngine;
+import java.util.function.IntConsumer;
+
+public final class MainActivity extends Activity {
+    private static final int REQUEST_VPN = 1;
+    private static final int REQUEST_NOTIFICATIONS = 2;
+    private static final long REFRESH_MS = 1000;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable refresh = this::refresh;
+    private Settings settings;
+    private ImageButton power;
+    private TextView status;
+    private TextView details;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        setContentView(R.layout.activity_main);
+        settings = new Settings(this);
+        power = findViewById(R.id.power);
+        status = findViewById(R.id.status);
+        details = findViewById(R.id.details);
+        power.setOnClickListener(v -> toggle());
+
+        findViewById(R.id.dns_row).setOnClickListener(v -> choose(R.string.dns_title,
+                R.array.dns_names, settings.dns().ordinal(),
+                i -> settings.setDns(Settings.Dns.values()[i])));
+        findViewById(R.id.mode_row).setOnClickListener(v -> choose(R.string.mode_title,
+                R.array.mode_names, settings.mode().ordinal(),
+                i -> settings.setMode(Settings.Mode.values()[i])));
+        findViewById(R.id.apps_row).setOnClickListener(
+                v -> startActivity(new Intent(this, AppsActivity.class)));
+        Switch quic = findViewById(R.id.quic_switch);
+        quic.setChecked(settings.blockQuic());
+        quic.setOnCheckedChangeListener((v, checked) -> {
+            settings.setBlockQuic(checked);
+            applySettings();
+        });
+        findViewById(R.id.quic_row).setOnClickListener(v -> quic.toggle());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        showSettings();
+        refresh();
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(refresh);
+        super.onPause();
+    }
+
+    // ---- Включение ----
+
+    private void toggle() {
+        if (LocalVpnService.engine != null) {
+            LocalVpnService.stop(this);
+            refreshSoon();
+            return;
+        }
+        LocalVpnService.error = null;
+        // Без разрешения VPN тоже работает, просто уведомление не будет видно.
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS},
+                    REQUEST_NOTIFICATIONS);
+        } else {
+            askForVpn();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request == REQUEST_NOTIFICATIONS) askForVpn();
+    }
+
+    private void askForVpn() {
+        Intent consent = VpnService.prepare(this);
+        if (consent != null) startActivityForResult(consent, REQUEST_VPN);
+        else startVpn();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != REQUEST_VPN) return;
+        if (result == RESULT_OK) {
+            startVpn();
+        } else {
+            LocalVpnService.error = getString(R.string.error_no_permission);
+            refresh();
+        }
+    }
+
+    private void startVpn() {
+        LocalVpnService.start(this);
+        refreshSoon();
+    }
+
+    // ---- Состояние ----
+
+    /** Служба запускается асинхронно; не ждём целую секунду, чтобы показать результат. */
+    private void refreshSoon() {
+        handler.removeCallbacks(refresh);
+        handler.postDelayed(refresh, 150);
+    }
+
+    private void refresh() {
+        handler.removeCallbacks(refresh);
+        VpnEngine engine = LocalVpnService.engine;
+        String error = LocalVpnService.error;
+        boolean on = engine != null;
+        power.setActivated(on);
+        power.setContentDescription(getString(on ? R.string.turn_off : R.string.turn_on));
+        setTextIfChanged(status, getString(on ? R.string.status_on : R.string.status_off));
+        boolean warning = false;
+        if (!on) {
+            warning = error != null;
+            setTextIfChanged(details, warning ? error : getString(R.string.hint_off));
+        } else if (engine.dnsFailing()) {
+            warning = true;
+            setTextIfChanged(details, getString(R.string.dns_failing));
+        } else {
+            long seconds = (SystemClock.elapsedRealtime() - LocalVpnService.startedAt) / 1000;
+            setTextIfChanged(details, getString(R.string.traffic,
+                    DateUtils.formatElapsedTime(seconds),
+                    Formatter.formatShortFileSize(this, engine.bytesDown()),
+                    Formatter.formatShortFileSize(this, engine.bytesUp())));
+        }
+        details.setTextColor(getColor(warning ? R.color.error : R.color.text_secondary));
+        handler.postDelayed(refresh, REFRESH_MS);
+    }
+
+    private static void setTextIfChanged(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
+    }
+
+    // ---- Настройки ----
+
+    private void choose(int title, int names, int current, IntConsumer save) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(names, current, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which == current) return;
+                    save.accept(which);
+                    showSettings();
+                    applySettings();
+                })
+                .show();
+    }
+
+    private void applySettings() {
+        if (LocalVpnService.engine != null) LocalVpnService.start(this);
+    }
+
+    private void showSettings() {
+        setValue(R.id.dns_value,
+                getResources().getStringArray(R.array.dns_names)[settings.dns().ordinal()]);
+        setValue(R.id.mode_value,
+                getResources().getStringArray(R.array.mode_names)[settings.mode().ordinal()]);
+        int excluded = settings.excludedApps().size();
+        setValue(R.id.apps_value, excluded == 0 ? getString(R.string.apps_none)
+                : getResources().getQuantityString(R.plurals.apps_count, excluded, excluded));
+    }
+
+    private void setValue(int id, String text) {
+        ((TextView) (View) findViewById(id)).setText(text);
+    }
+}

@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Включает приложение в подключённом эмуляторе и проверяет, что трафик действительно идёт через него.
+
+    python3 tools/android-test.py app-debug.apk каталог_для_снимков
+"""
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PACKAGE = "io.github.er1ika.localvpn"
+shots = Path(sys.argv[2])
+
+
+def adb(*command, check=True, binary=False):
+    p = subprocess.run(["adb", *command], capture_output=True, timeout=120)
+    if check and p.returncode:
+        raise RuntimeError(f"adb {command}: {(p.stdout + p.stderr).decode(errors='replace')}")
+    return p.stdout if binary else p.stdout.decode(errors="replace").strip()
+
+
+def shell(command, check=True):
+    return adb("shell", command, check=check)
+
+
+def wait_for(name, condition, seconds=30):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if condition():
+            print("ok   ", name, flush=True)
+            return
+        time.sleep(1)
+    raise AssertionError(name)
+
+
+def screenshot(name):
+    (shots / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+
+
+def screen():
+    shell("uiautomator dump /sdcard/ui.xml", check=False)
+    return shell("cat /sdcard/ui.xml", check=False)
+
+
+def tap(text):
+    match = re.search(r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+                      % re.escape(text), screen())
+    if not match:
+        raise AssertionError(f"на экране нет «{text}»")
+    x1, y1, x2, y2 = map(int, match.groups())
+    shell(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+
+
+def tunnel_up():
+    return "10.111.222.1" in shell("ip addr show tun0", check=False)
+
+
+def dns_works():
+    # ping сам пингом не пройдёт (ICMP движок не передаёт), но имя узнаёт через наш DNS.
+    out = shell("ping -c 1 -W 1 example.com 2>&1", check=False)
+    return re.search(r"PING example\.com \(\d+\.\d+\.\d+\.\d+\)", out) is not None
+
+
+def http_works():
+    request = r"printf 'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n' | nc -w 10 example.com 80"
+    return "200 OK" in shell(request, check=False)
+
+
+def tunnel_bytes():
+    out = shell("cat /proc/net/dev", check=False)
+    match = re.search(r"tun0:\s*(\d+)", out)
+    return int(match.group(1)) if match else 0
+
+
+def main():
+    shots.mkdir(parents=True, exist_ok=True)
+    adb("install", "-r", sys.argv[1])
+    api = int(shell("getprop ro.build.version.sdk"))
+    if api >= 33:
+        shell(f"pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS")
+    # Заменяет системный диалог согласия на VPN.
+    shell(f"appops set {PACKAGE} ACTIVATE_VPN allow")
+    adb("logcat", "-c")
+    shell(f"am start -W -n {PACKAGE}/.MainActivity")
+    wait_for("главный экран", lambda: "Выключен" in screen())
+    screenshot("1-off")
+
+    tap("Включить VPN")
+    wait_for("туннель создан", tunnel_up)
+    wait_for("экран показывает «Включён»", lambda: "Включён" in screen())
+    wait_for("DNS через туннель", dns_works)
+    before = tunnel_bytes()
+    wait_for("HTTP через туннель", http_works)
+    if tunnel_bytes() <= before:
+        raise AssertionError("ответ пришёл мимо туннеля")
+    if api >= 34:
+        code = shell("curl -sS -m 20 -o /dev/null -w '%{http_code}' https://www.google.com 2>&1",
+                     check=False)
+        print("HTTPS:", code)
+        if code != "200":
+            raise AssertionError("HTTPS через туннель")
+    time.sleep(2)
+    screenshot("2-on")
+
+    tap("Маскировка имён сайтов")
+    wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
+    screenshot("3-modes")
+    tap("Обратный порядок пакетов")
+    time.sleep(2)
+    wait_for("работает после смены настройки", http_works)
+
+    tap("Приложения без VPN")
+    wait_for("список приложений", lambda: "CheckedTextView" in screen())
+    screenshot("4-apps")
+    shell("input keyevent BACK")
+    wait_for("возврат на главный экран", lambda: "Выключить VPN" in screen())
+
+    tap("Выключить VPN")
+    wait_for("туннель убран", lambda: not tunnel_up())
+    wait_for("интернет без VPN", http_works)
+
+    crashes = adb("logcat", "-d", "-b", "crash")
+    if PACKAGE in crashes:
+        raise AssertionError(crashes)
+
+
+try:
+    main()
+except Exception as e:
+    shots.mkdir(parents=True, exist_ok=True)
+    screenshot("failure")
+    log = adb("logcat", "-d", check=False)
+    (shots / "logcat.txt").write_text(log)
+    important = [x for x in log.splitlines() if "AndroidRuntime" in x or PACKAGE in x][-15:]
+    print("\n".join(important))
+    # Аннотация видна на странице запуска без открытия журнала.
+    message = "%0A".join([f"{type(e).__name__}: {e}"[:1500], *important])
+    print(f"::error title=Проверка на Android::{message}")
+    sys.exit(1)
