@@ -16,9 +16,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
-import android.system.ErrnoException;
-import android.system.Os;
-import android.system.OsConstants;
 import io.github.er1ika.localvpn.engine.DnsResolver;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
@@ -27,7 +24,6 @@ import io.github.er1ika.localvpn.engine.Route;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.nio.channels.SocketChannel;
 import java.util.Collections;
 import java.util.List;
 
@@ -112,7 +108,7 @@ public final class LocalVpnService extends VpnService {
         AndroidTun tun = new AndroidTun(descriptor);
         VpnEngine next = new VpnEngine(tun,
                 new EngineConfig(settings.mode().desync, settings.blockQuic()),
-                resolver(settings.dns()), LocalVpnService::setTtl, this::onTunnelLost);
+                resolver(settings.dns()), new AndroidTtl(), this::onTunnelLost);
         // Новый туннель уже заменил старый, поэтому при смене настроек трафик не идёт мимо VPN.
         VpnEngine previous = engine;
         next.start();
@@ -138,15 +134,6 @@ public final class LocalVpnService extends VpnService {
     private List<InetAddress> systemDnsServers() {
         LinkProperties link = connectivity.getLinkProperties(network);
         return link == null ? Collections.emptyList() : link.getDnsServers();
-    }
-
-    private static void setTtl(SocketChannel channel, int ttl) throws IOException {
-        try (ParcelFileDescriptor copy = ParcelFileDescriptor.fromSocket(channel.socket())) {
-            Os.setsockoptInt(copy.getFileDescriptor(), OsConstants.IPPROTO_IP, OsConstants.IP_TTL,
-                    ttl);
-        } catch (ErrnoException | RuntimeException e) {
-            throw new IOException(e);
-        }
     }
 
     private void onTunnelLost(Throwable cause) {

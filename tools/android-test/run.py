@@ -135,6 +135,9 @@ def main():
     crashes = adb("logcat", "-d", "-b", "crash")
     if PACKAGE in crashes:
         raise AssertionError(crashes)
+    hidden = [x for x in adb("logcat", "-d").splitlines() if "getFileDescriptor$" in x]
+    if hidden:
+        print(f"::notice title=Скрытый API::{hidden[0]}")
 
 
 try:
