@@ -81,13 +81,32 @@ def http_works():
     return "200 OK" in last["http"]
 
 
-def check_https():
+def check_https(works=True):
     urls = ["https://example.com/", "https://www.google.com/", "https://github.com/"]
     last["https"] = shell("CLASSPATH=/data/local/tmp/check.jar app_process / HttpsCheck "
                           + " ".join(urls) + " 2>&1", check=False)[-1500:]
     print(last["https"])
-    if last["https"].count(" OK 200") != len(urls):
-        raise AssertionError("HTTPS через туннель")
+    if last["https"].count(" OK 200") != (len(urls) if works else 0):
+        raise AssertionError(f"HTTPS через туннель, ожидалось: {works}")
+
+
+def check_fake():
+    """Проверяет на ядре Android, что повторная передача заменяет подделку настоящими данными."""
+    adb("root")
+    adb("wait-for-device")
+    rule = "OUTPUT -p tcp --dport 443 -m ttl --ttl-eq 5 -j DROP"
+    tap("Маскировка имён сайтов")
+    wait_for("список способов", lambda: "Поддельный пакет" in screen())
+    tap("Поддельный пакет")
+    time.sleep(3)
+    # Сеть эмулятора не смотрит на TTL, поэтому подделка доходит до сервера и всё ломает.
+    check_https(works=False)
+    # А теперь она, как в настоящей сети, теряется по дороге.
+    shell(f"iptables -I {rule}")
+    try:
+        check_https()
+    finally:
+        shell(f"iptables -D {rule}")
 
 
 def checked():
@@ -147,6 +166,8 @@ def main():
     time.sleep(2)
     wait_for("работает после смены настройки", http_works)
     check_https()
+
+    check_fake()
 
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
