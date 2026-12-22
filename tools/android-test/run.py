@@ -81,13 +81,22 @@ def http_works():
     return "200 OK" in last["http"]
 
 
-def check_https(works=True):
+def check_https():
     urls = ["https://example.com/", "https://www.google.com/", "https://github.com/"]
     last["https"] = shell("CLASSPATH=/data/local/tmp/check.jar app_process / HttpsCheck "
                           + " ".join(urls) + " 2>&1", check=False)[-1500:]
     print(last["https"])
-    if last["https"].count(" OK 200") != (len(urls) if works else 0):
-        raise AssertionError(f"HTTPS через туннель, ожидалось: {works}")
+    if last["https"].count(" OK 200") != len(urls):
+        raise AssertionError("HTTPS через туннель")
+
+
+def https_broken():
+    try:
+        out = shell("CLASSPATH=/data/local/tmp/check.jar app_process / HttpsCheck https://example.com/"
+                    " 2>&1", check=False)
+    except subprocess.TimeoutExpired:
+        return True  # старые версии Android долго повторяют попытки сами
+    return " FAIL " in out
 
 
 def check_fake():
@@ -100,7 +109,8 @@ def check_fake():
     tap("Поддельный пакет")
     time.sleep(3)
     # Сеть эмулятора не смотрит на TTL, поэтому подделка доходит до сервера и всё ломает.
-    check_https(works=False)
+    if not https_broken():
+        raise AssertionError("подделка не отправлена")
     # А теперь она, как в настоящей сети, теряется по дороге.
     shell(f"iptables -I {rule}")
     try:

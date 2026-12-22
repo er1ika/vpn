@@ -6,7 +6,6 @@ on:
 
 permissions:
   contents: read
-  checks: write # временно: снимки
 
 jobs:
   engine:
@@ -89,20 +88,3 @@ jobs:
         with:
           name: screenshots-${{ matrix.api }}
           path: screenshots
-      - name: ВРЕМЕННО снимки
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          pip install --break-system-packages -q pillow
-          python3 - <<'P'
-          import base64, glob, io, json, os, subprocess
-          from PIL import Image
-          for f in sorted(glob.glob('screenshots/*.png')):
-              im = Image.open(f).convert('RGB'); im.thumbnail((480, 1200))
-              b = io.BytesIO(); im.save(b, 'JPEG', quality=80)
-              body = {'name': 'shot-${{ matrix.api }}-' + os.path.basename(f)[:-4], 'head_sha': os.environ['GITHUB_SHA'],
-                      'status': 'completed', 'conclusion': 'neutral',
-                      'output': {'title': 'shot', 'summary': 'shot', 'text': base64.b64encode(b.getvalue()).decode()}}
-              subprocess.run(['gh', 'api', 'repos/er1ika/vpn/check-runs', '--input', '-'], input=json.dumps(body).encode(), stdout=subprocess.DEVNULL)
-          P

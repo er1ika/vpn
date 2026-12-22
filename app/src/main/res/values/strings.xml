@@ -7,7 +7,7 @@
     <string name="turn_on">Включить VPN</string>
     <string name="turn_off">Выключить VPN</string>
     <string name="hint_off">Нажмите, чтобы включить</string>
-    <string name="traffic">%1$s · %2$s\nВсего скачано %3$s, отправлено %4$s</string>
+    <string name="traffic">%1$s · %2$s\nВсего: ↓ %3$s, ↑ %4$s</string>
     <string name="speed">сейчас загружается %1$s/с</string>
     <string name="speed_idle">сейчас ничего не загружается</string>
     <string name="dns_failing">DNS-сервер не отвечает. Выберите другой в настройках ниже.</string>
