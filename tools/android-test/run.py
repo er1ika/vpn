@@ -48,9 +48,14 @@ def screen():
 
 
 def tap(text):
-    match = re.search(r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
-                      % re.escape(text), screen())
-    if not match:
+    pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+               % re.escape(text))
+    for _ in range(5):  # экран может ещё прокручиваться
+        match = re.search(pattern, screen())
+        if match:
+            break
+        time.sleep(1)
+    else:
         raise AssertionError(f"на экране нет «{text}»")
     x1, y1, x2, y2 = map(int, match.groups())
     shell(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
