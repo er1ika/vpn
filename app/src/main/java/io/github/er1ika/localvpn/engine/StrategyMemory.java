@@ -1,34 +1,162 @@
 package io.github.er1ika.localvpn.engine;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Помнит, какой способ сработал для сайта. Живёт только в памяти, пока включён VPN. */
+/**
+ * Помнит, какой способ работает для сайта. Общий для всех поддоменов: у YouTube и Instagram серверов
+ * с видео и фото тысячи, и подбирать способ для каждого заново было бы очень медленно.
+ */
 final class StrategyMemory {
     private static final int SIZE = 500;
+    private static final int COUNT = Desync.AUTO_ORDER.length;
+    /** Сколько очков за зависания нужно, чтобы отказаться от способа. */
+    private static final int LIMIT = 2;
+    /** То же для способа, который уже передал много данных: там виновата скорее плохая связь. */
+    private static final int LIMIT_PROVED = 6;
 
-    private final Map<String, Integer> indexByHost =
-            new LinkedHashMap<String, Integer>(64, 0.75f, true) {
+    /** Один сервис под разными именами: блокируют их вместе, и способ для них общий. */
+    private static final String[][] SERVICES = {
+        {"youtube.com", "googlevideo.com", "ytimg.com", "ggpht.com", "youtu.be",
+            "youtubei.googleapis.com", "youtube-nocookie.com", "youtubekids.com"},
+        {"instagram.com", "cdninstagram.com", "facebook.com", "facebook.net", "fbcdn.net", "fb.com",
+            "threads.net", "threads.com", "whatsapp.com", "whatsapp.net"},
+        {"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media"},
+        {"x.com", "twitter.com", "twimg.com", "t.co"},
+    };
+
+    private static final class Choice {
+        int index;
+        /** Способ хотя бы раз получил ответ. */
+        boolean worked;
+        boolean proved;
+        int stalls;
+        /** Записан ли способ в хранилище. */
+        boolean saved;
+        /** Способы, которые отвечают, но потом зависают: ответ — ещё не успех. */
+        final boolean[] bad = new boolean[COUNT];
+    }
+
+    private final StrategyStore store;
+    private final Map<String, Choice> bySite =
+            new LinkedHashMap<String, Choice>(64, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, Choice> eldest) {
                     return size() > SIZE;
                 }
             };
 
+    StrategyMemory(StrategyStore store) {
+        this.store = store;
+    }
+
+    /** Имя, под которым запоминается способ: сервис из списка или две последние части имени. */
+    static String siteOf(String host) {
+        for (String[] service : SERVICES) {
+            for (String domain : service) {
+                if (host.equals(domain) || host.endsWith("." + domain)) return service[0];
+            }
+        }
+        int dot = host.lastIndexOf('.');
+        int previous = dot < 0 ? -1 : host.lastIndexOf('.', dot - 1);
+        return host.substring(previous + 1);
+    }
+
+    /** Заново читает сохранённое: при запуске и после смены сети. */
+    void reload() {
+        bySite.clear();
+        for (Map.Entry<String, Desync> saved : store.load().entrySet()) {
+            int index = Arrays.asList(Desync.AUTO_ORDER).indexOf(saved.getValue());
+            if (index < 0) continue;
+            Choice e = choiceFor(saved.getKey());
+            e.index = index;
+            e.saved = true;
+        }
+    }
+
+    private Choice choiceFor(String site) {
+        Choice e = bySite.get(site);
+        if (e == null) {
+            e = new Choice();
+            bySite.put(site, e);
+        }
+        return e;
+    }
+
     int startFor(String host) {
-        Integer index = indexByHost.get(host);
-        return index == null ? 0 : index;
+        Choice e = bySite.get(siteOf(host));
+        return e == null ? 0 : e.index;
     }
 
+    /**
+     * Способ не сработал. Возвращает следующий. Если параллельное соединение уже перешло дальше,
+     * присоединяется к нему, а не перескакивает через способ.
+     */
+    int failed(String host, int index) {
+        Choice e = choiceFor(siteOf(host));
+        if (e.index == index) {
+            do {
+                e.index = (e.index + 1) % COUNT;
+            } while (e.bad[e.index] && e.index != index);
+            e.worked = false;
+            e.proved = false;
+            e.stalls = 0;
+        }
+        return e.index;
+    }
+
+    /** Сервер ответил. */
     void worked(String host, int index) {
-        indexByHost.put(host, index);
+        String site = siteOf(host);
+        Choice e = choiceFor(site);
+        if (e.bad[index] || (e.worked && e.index == index)) return;
+        e.index = index;
+        e.worked = true;
+        e.proved = false;
+        e.stalls = 0;
+        // Первый способ и так пробуется первым: незачем записывать все посещённые сайты.
+        save(site, e, index == 0 ? null : Desync.AUTO_ORDER[index]);
     }
 
-    void allFailed(String host) {
-        indexByHost.remove(host);
+    /** Соединение передало столько данных, что заморозка его точно не коснулась. */
+    void proved(String host, int index) {
+        worked(host, index);
+        Choice e = choiceFor(siteOf(host));
+        if (e.index != index) return;
+        e.proved = true;
+        e.stalls = 0;
     }
 
-    void clear() {
-        indexByHost.clear();
+    /**
+     * Соединение ответило, а потом замерло. Возвращает true, если от способа решено отказаться.
+     *
+     * @param certainty 2 — данные оборвались на полуслове, 1 — сервер просто молчит
+     */
+    boolean stalled(String host, int index, int certainty) {
+        Choice e = choiceFor(siteOf(host));
+        if (e.index != index) return true; // от него уже отказались
+        e.stalls += certainty;
+        if (e.stalls < (e.proved ? LIMIT_PROVED : LIMIT)) return false;
+        reject(host, index);
+        return true;
+    }
+
+    /** Способ получил ответ, но пользоваться им нельзя. */
+    void reject(String host, int index) {
+        String site = siteOf(host);
+        Choice e = choiceFor(site);
+        e.bad[index] = true;
+        boolean allBad = true;
+        for (boolean b : e.bad) allBad &= b;
+        if (allBad) Arrays.fill(e.bad, false); // хуже не будет: начинаем сначала
+        if (e.index != index) return;
+        failed(host, index);
+        save(site, e, null);
+    }
+
+    private void save(String site, Choice e, Desync desync) {
+        if (desync != null || e.saved) store.save(site, desync);
+        e.saved = desync != null;
     }
 }

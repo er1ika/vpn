@@ -17,6 +17,8 @@ NAMES = {
     "record.test": "203.0.113.12",
     "strong.test": "203.0.113.13",
     "dead.test": "203.0.113.14",
+    "smart.test": "203.0.113.15",
+    "freeze.test": "203.0.113.16",
 }
 dns_hits = {}
 

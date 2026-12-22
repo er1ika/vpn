@@ -37,6 +37,13 @@
             android:exported="false"
             android:parentActivityName=".MainActivity" />
 
+        <!-- Поворот экрана не должен прерывать проверку. -->
+        <activity
+            android:name=".CheckActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
         <!-- Lint знает только про будильники, но systemExempted разрешён и активному VPN:
              https://developer.android.com/develop/background-work/services/fgs/service-types -->
         <service

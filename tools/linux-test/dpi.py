@@ -3,14 +3,21 @@
 basic.test  — ищет имя сайта в каждом пакете отдельно и подделывает RST;
 record.test — собирает TCP-поток по порядку и молча теряет пакеты;
 strong.test — ещё и разбирает TLS-записи, но сдаётся, если начало потока пришло не по порядку;
+smart.test  — собирает поток в любом порядке и верит первому имени, которое увидел;
+freeze.test — как record.test, но пропускает ответ сервера и замораживает его после 16 КБ;
 dead.test   — недоступен всегда.
+
+До серверов ещё несколько маршрутизаторов, поэтому пакеты с небольшим TTL видит только DPI.
 """
 import select
 import socket
 import struct
 import sys
 
-MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead"}
+MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze"}
+ALLOWED = b"www.google.com"
+HOPS_BEHIND = 10
+FREEZE_AFTER = 16_000
 
 
 def checksum(data):
@@ -49,9 +56,34 @@ class Flow:
         self.stream = b""
         self.gave_up = False
         self.blocked = False
+        self.first = first_seq
+        self.bytes = {}  # для smart: байты по номерам, повтор уже виденного ничего не меняет
+        self.frozen = False
+        self.answered = 0
 
 
 flows = {}
+
+
+def smart_stream(flow, seq, payload):
+    start = (seq - flow.first) & 0xFFFFFFFF
+    if start < 20000:
+        for i, b in enumerate(payload):
+            flow.bytes.setdefault(start + i, b)
+    out = bytearray()
+    while len(out) in flow.bytes:
+        out.append(flow.bytes[len(out)])
+    return bytes(out)
+
+
+def answer(ip):
+    """Возвращает 'pass' или 'drop' для пакета от сервера."""
+    flow = flows.get(bytes(ip[16:20] + ip[12:16] + ip[22:24] + ip[20:22]))
+    if flow and flow.frozen:
+        flow.answered += len(ip) - 20 - (ip[32] >> 4) * 4
+        if flow.answered > FREEZE_AFTER:
+            return "drop"
+    return "pass"
 
 
 def verdict(ip):
@@ -71,13 +103,17 @@ def verdict(ip):
     flow = flows.get(key)
     if not flow:
         return "pass"
-    if flow.blocked:
+    if flow.blocked or flow.answered > FREEZE_AFTER:
         return "drop"
-    if not payload:
+    if not payload or flow.gave_up and mode == "smart":
         return "pass"
     host = (mode + ".test").encode()
     if mode == "basic":
         found = host in payload
+    elif mode == "smart":
+        stream = without_records(smart_stream(flow, seq, payload))
+        found = host in stream
+        flow.gave_up = not found and ALLOWED in stream
     else:
         if seq == flow.next and not flow.gave_up and len(flow.stream) < 20000:
             flow.stream += payload
@@ -85,6 +121,9 @@ def verdict(ip):
         elif not flow.stream:
             flow.gave_up = True
         found = host in (without_records(flow.stream) if mode == "strong" else flow.stream)
+    if found and mode == "freeze":
+        flow.frozen = True
+        return "pass"
     if found:
         flow.blocked = True
         return "reset" if mode == "basic" else "drop"
@@ -106,9 +145,13 @@ def main():
             ip[8] -= 1
             if ip[8] == 0:
                 continue
-            action = verdict(ip) if source is inside else "pass"
+            action = verdict(ip) if source is inside else answer(ip) if ip[9] == 6 else "pass"
             if action == "drop":
                 continue
+            if action == "pass":
+                if ip[8] <= HOPS_BEHIND:
+                    continue
+                ip[8] -= HOPS_BEHIND
             target = outside if source is inside else inside
             if action == "reset":
                 seq, ack = ip[24:28], ip[28:32]

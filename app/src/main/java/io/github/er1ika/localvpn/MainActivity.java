@@ -30,6 +30,11 @@ public final class MainActivity extends Activity {
     private ImageButton power;
     private TextView status;
     private TextView details;
+    private VpnEngine measured;
+    private long measuredAt;
+    private long measuredBytes;
+    /** Байтов в секунду. */
+    private long speed;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -41,6 +46,8 @@ public final class MainActivity extends Activity {
         details = findViewById(R.id.details);
         power.setOnClickListener(v -> toggle());
 
+        findViewById(R.id.check_row).setOnClickListener(
+                v -> startActivity(new Intent(this, CheckActivity.class)));
         findViewById(R.id.dns_row).setOnClickListener(v -> choose(R.string.dns_title,
                 R.array.dns_names, settings.dns().ordinal(),
                 i -> settings.setDns(Settings.Dns.values()[i])));
@@ -142,13 +149,27 @@ public final class MainActivity extends Activity {
             setTextIfChanged(details, getString(R.string.dns_failing));
         } else {
             long seconds = (SystemClock.elapsedRealtime() - LocalVpnService.startedAt) / 1000;
+            measureSpeed(engine);
+            String now = speed < 1000 ? getString(R.string.speed_idle)
+                    : getString(R.string.speed, Formatter.formatShortFileSize(this, speed));
             setTextIfChanged(details, getString(R.string.traffic,
-                    DateUtils.formatElapsedTime(seconds),
+                    DateUtils.formatElapsedTime(seconds), now,
                     Formatter.formatShortFileSize(this, engine.bytesDown()),
                     Formatter.formatShortFileSize(this, engine.bytesUp())));
         }
         details.setTextColor(getColor(warning ? R.color.error : R.color.text_secondary));
         handler.postDelayed(refresh, REFRESH_MS);
+    }
+
+    private void measureSpeed(VpnEngine engine) {
+        long now = SystemClock.elapsedRealtime();
+        long passed = now - measuredAt;
+        if (measured == engine && passed < REFRESH_MS / 2) return; // экран обновился вне очереди
+        long bytes = engine.bytesDown();
+        speed = measured == engine ? (bytes - measuredBytes) * 1000 / passed : 0;
+        measured = engine;
+        measuredAt = now;
+        measuredBytes = bytes;
     }
 
     private static void setTextIfChanged(TextView view, String text) {

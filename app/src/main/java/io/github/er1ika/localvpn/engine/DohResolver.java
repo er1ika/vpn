@@ -6,6 +6,15 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * DNS поверх HTTPS (RFC 8484). Адреса заданы числами, поэтому для подключения обычный DNS не нужен,
@@ -14,10 +23,21 @@ import java.net.URL;
 public final class DohResolver implements DnsResolver {
     private static final int TIMEOUT_MS = 4000;
     private static final int MAX_RESPONSE = 65535;
+    /**
+     * Сколько ждать один сервер, прежде чем спросить параллельно следующий. Провайдеры часто
+     * блокируют часть серверов, и ждать полный тайм-аут на каждом было бы слишком долго.
+     */
+    private static final long HEDGE_MS = 500;
+    private static final long DEADLINE_MS = 9_000;
 
     private final String[] urls;
     /** С какого адреса начинать: последний, который ответил. */
     private volatile int preferred;
+    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
+        Thread t = new Thread(task, "doh");
+        t.setDaemon(true);
+        return t;
+    });
 
     public DohResolver(String... urls) {
         this.urls = urls;
@@ -28,18 +48,40 @@ public final class DohResolver implements DnsResolver {
         byte[] anonymous = query.clone();
         Packets.writeShort(anonymous, 0, 0); // RFC 8484 рекомендует нулевой идентификатор
         int start = preferred;
-        IOException last = null;
-        for (int i = 0; i < urls.length; i++) {
-            int index = (start + i) % urls.length;
-            try {
-                byte[] response = post(urls[index], anonymous);
-                preferred = index;
-                return response;
-            } catch (IOException e) {
-                last = e;
+        Map<Future<byte[]>, Integer> requests = new HashMap<>();
+        CompletionService<byte[]> answers = new ExecutorCompletionService<>(workers);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DEADLINE_MS);
+        int asked = 0;
+        int failed = 0;
+        Throwable last = null;
+        try {
+            while (failed < urls.length) {
+                boolean more = asked < urls.length;
+                if (more) {
+                    int index = (start + asked++) % urls.length;
+                    requests.put(answers.submit(() -> post(urls[index], anonymous)), index);
+                }
+                Future<byte[]> answer = answers.poll(more ? HEDGE_MS
+                        : TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()),
+                        TimeUnit.MILLISECONDS);
+                if (answer == null) {
+                    if (more) continue;
+                    break;
+                }
+                try {
+                    byte[] response = answer.get();
+                    preferred = requests.get(answer);
+                    return response;
+                } catch (ExecutionException e) {
+                    failed++;
+                    last = e.getCause();
+                }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            last = e;
         }
-        throw last;
+        throw new IOException("DNS не ответил", last);
     }
 
     private static byte[] post(String url, byte[] query) throws IOException {

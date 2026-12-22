@@ -1,16 +1,54 @@
 package io.github.er1ika.localvpn.engine;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /** Минимальный разбор DNS-сообщений: ровно то, что нужно фильтру и кэшу. */
 final class DnsMessage {
+    private static final byte TYPE_A = 1;
     static final int TYPE_OPT = 41;
     private static final int HEADER = 12;
     private static final int NXDOMAIN = 3;
     private static final int SERVFAIL = 2;
 
     private DnsMessage() {}
+
+    /** Запрос IPv4-адреса. */
+    static byte[] query(String host) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] header = {0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}; // один вопрос, нужна рекурсия
+        out.write(header, 0, header.length);
+        for (String label : host.split("\\.")) {
+            byte[] bytes = label.getBytes(StandardCharsets.US_ASCII);
+            out.write(bytes.length);
+            out.write(bytes, 0, bytes.length);
+        }
+        byte[] tail = {0, 0, TYPE_A, 0, 1};
+        out.write(tail, 0, tail.length);
+        return out.toByteArray();
+    }
+
+    /** IPv4-адреса из ответа. */
+    static List<byte[]> addresses(byte[] m) {
+        List<byte[]> result = new ArrayList<>();
+        int p = questionEnd(m);
+        if (p < 0) return result;
+        for (int i = Packets.readShort(m, 6); i > 0; i--) {
+            p = skipName(m, p);
+            if (p < 0 || p + 10 > m.length) break;
+            int size = Packets.readShort(m, p + 8);
+            int data = p + 10;
+            if (data + size > m.length) break;
+            if (Packets.readShort(m, p) == TYPE_A && size == 4) {
+                result.add(Arrays.copyOfRange(m, data, data + 4));
+            }
+            p = data + size;
+        }
+        return result;
+    }
 
     /** Конец секции вопроса или -1, если это не обычный запрос с одним вопросом. */
     static int questionEnd(byte[] m) {

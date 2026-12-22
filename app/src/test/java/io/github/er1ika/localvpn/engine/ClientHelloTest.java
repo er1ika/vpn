@@ -13,6 +13,8 @@ import java.util.Arrays;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import org.junit.Test;
 
@@ -79,6 +81,60 @@ public class ClientHelloTest {
         }
         assertArrayEquals(Arrays.copyOfRange(hello, 5, hello.length), body.toByteArray());
         assertArrayEquals(new byte[] {9, 9, 9, 9, 9, 9, 9}, Arrays.copyOfRange(sent, p, sent.length));
+    }
+
+    /** Каждый способ должен доставить серверу те же байты и нигде не показать имя целиком. */
+    @Test
+    public void everyMethodKeepsMessageAndHidesHost() throws Exception {
+        byte[] hello = realHello("www.example.com");
+        ClientHello parsed = ClientHello.parse(hello, hello.length);
+        for (Desync desync : Desync.AUTO_ORDER) {
+            ByteArrayOutputStream sent = new ByteArrayOutputStream();
+            for (Desync.Step step : desync.plan(hello, parsed)) {
+                assertFalse(desync.name(), contains(step.data, "www.example.com"));
+                if (step.fake != null) assertEquals(step.data.length, step.fake.length);
+                sent.write(step.data);
+            }
+            byte[] stream = sent.toByteArray();
+            assertArrayEquals(desync.name(), Arrays.copyOfRange(hello, 5, hello.length),
+                    withoutRecords(stream));
+        }
+    }
+
+    private static byte[] withoutRecords(byte[] stream) {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (int p = 0; p < stream.length; ) {
+            int size = Packets.readShort(stream, p + 3);
+            body.write(stream, p + 5, size);
+            p += 5 + size;
+        }
+        return body.toByteArray();
+    }
+
+    @Test
+    public void fakeHelloIsWellFormed() throws Exception {
+        for (String host : new String[] {"www.google.com", "vk.com"}) {
+            for (int length : new int[] {340, 400, 517, 518, 523, 1800}) {
+                byte[] fake = ClientHello.fake(host, length);
+                assertEquals(length, fake.length);
+                assertEquals(host, ClientHello.parse(fake, fake.length).host);
+            }
+            assertEquals(100, ClientHello.fake(host, 100).length);
+        }
+        // Настоящая TLS-библиотека должна принять его за ClientHello и перейти к ответу.
+        SSLEngine server = SSLContext.getDefault().createSSLEngine();
+        server.setUseClientMode(false);
+        server.unwrap(ByteBuffer.wrap(ClientHello.fake("www.google.com", 517)),
+                ByteBuffer.allocate(server.getSession().getApplicationBufferSize()));
+        assertEquals(SSLEngineResult.HandshakeStatus.NEED_TASK, server.getHandshakeStatus());
+        server.getDelegatedTask().run();
+        try {
+            server.wrap(ByteBuffer.allocate(0), ByteBuffer.allocate(40000));
+        } catch (SSLException e) {
+            // Разбор закончен, если дело дошло до выбора сертификата: у тестового сервера его нет.
+            assertTrue(e.toString(), e.getMessage().contains("No available authentication scheme")
+                    || e.getMessage().contains("no cipher suites in common"));
+        }
     }
 
     @Test

@@ -7,12 +7,27 @@
     <string name="turn_on">Включить VPN</string>
     <string name="turn_off">Выключить VPN</string>
     <string name="hint_off">Нажмите, чтобы включить</string>
-    <string name="traffic">%1$s · ↓ %2$s · ↑ %3$s</string>
+    <string name="traffic">%1$s · %2$s\nВсего скачано %3$s, отправлено %4$s</string>
+    <string name="speed">сейчас загружается %1$s/с</string>
+    <string name="speed_idle">сейчас ничего не загружается</string>
     <string name="dns_failing">DNS-сервер не отвечает. Выберите другой в настройках ниже.</string>
 
     <string name="error_no_permission">Android не разрешил включить VPN. Если в настройках телефона другой VPN отмечен как «Постоянный», отключите эту отметку.</string>
     <string name="error_start">Не удалось запустить: %1$s</string>
     <string name="error_lost">VPN остановился: %1$s</string>
+
+    <string name="check_title">Проверить YouTube, Instagram, Discord</string>
+    <string name="check_activity">Проверка сайтов</string>
+    <string name="check_summary">Подобрать способ обхода для этой сети</string>
+    <string name="check_hint">Приложение открывает каждый сайт разными способами и запоминает тот, который сработал в этой сети. Это занимает до двух минут. Дома и в мобильной сети проверьте отдельно.</string>
+    <string name="check_running">Проверяем…</string>
+    <string name="check_progress">Проверяем: способ %1$d из %2$d</string>
+    <string name="check_ok">Открывается. Способ: %1$s</string>
+    <string name="check_no_dns">Не удалось узнать адрес. Проверьте интернет или выберите другой DNS-сервер.</string>
+    <string name="check_no_connection">Сервер недоступен: похоже на блокировку по IP-адресу. Маскировка здесь не поможет.</string>
+    <string name="check_no_answer">Ни один способ не подошёл</string>
+    <string name="check_frozen">Начинает загружаться, но обрывается. Ни один способ не подошёл.</string>
+    <string name="check_again">Проверить ещё раз</string>
 
     <string name="dns_title">DNS-сервер</string>
     <string name="mode_title">Маскировка имён сайтов</string>
@@ -45,6 +60,11 @@
         <item>Деление на пакеты</item>
         <item>Деление на TLS-записи</item>
         <item>Обратный порядок пакетов</item>
+        <item>Обратный порядок, мелкие пакеты</item>
+        <item>Поддельный пакет</item>
+        <item>Поддельный пакет с российским сайтом</item>
+        <item>Поддельный пакет для дальнего фильтра</item>
+        <item>Срочный байт</item>
         <item>Выключена</item>
     </string-array>
 

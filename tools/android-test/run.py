@@ -50,10 +50,12 @@ def screen():
 def tap(text):
     pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
-    for _ in range(5):  # экран может ещё прокручиваться
+    for attempt in range(6):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
         if match:
             break
+        if attempt >= 2:  # на маленьком экране строка может быть ниже края
+            shell("input swipe 200 600 200 400")
         time.sleep(1)
     else:
         raise AssertionError(f"на экране нет «{text}»")
@@ -86,6 +88,11 @@ def check_https():
     print(last["https"])
     if last["https"].count(" OK 200") != len(urls):
         raise AssertionError("HTTPS через туннель")
+
+
+def checked():
+    last["check"] = " ".join(re.findall(r'text="([^"]+)"', screen()))
+    return last["check"] or "Проверяем"  # снимок экрана мог не получиться
 
 
 def tunnel_bytes():
@@ -125,23 +132,29 @@ def main():
         shell("cmd uimode night no")
         time.sleep(3)
 
+    tap("Проверить YouTube, Instagram, Discord")
+    wait_for("сайты проверены", lambda: "Проверяем" not in checked(), 200)
+    screenshot("3-check")
+    if last["check"].count("Открывается") != 3:
+        raise AssertionError("проверка сайтов")
+    shell("input keyevent BACK")
+    time.sleep(1)
+
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
-    screenshot("3-modes")
+    screenshot("4-modes")
     tap("Обратный порядок пакетов")
     time.sleep(2)
     wait_for("работает после смены настройки", http_works)
     check_https()
 
-    shell("input swipe 200 600 200 200")  # на маленьком экране строка ниже края
-    time.sleep(1)
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
     time.sleep(1)
-    screenshot("4-apps")
+    screenshot("5-apps")
     shell("input keyevent BACK")
     time.sleep(1)
-    shell("input swipe 200 200 200 700")
+    shell("input swipe 200 200 200 900")
     wait_for("возврат на главный экран", lambda: "Выключить VPN" in screen())
 
     tap("Выключить VPN")

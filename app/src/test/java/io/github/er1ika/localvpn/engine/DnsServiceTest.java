@@ -46,6 +46,15 @@ public class DnsServiceTest {
     }
 
     @Test
+    public void buildsQueryAndReadsAddresses() {
+        byte[] query = DnsMessage.query("example.com");
+        org.junit.Assert.assertArrayEquals(query(0, "example.com", 1), query);
+        assertEquals(0, DnsMessage.addresses(query).size());
+        org.junit.Assert.assertArrayEquals(new byte[] {1, 2, 3, 4},
+                DnsMessage.addresses(answer(query, 60)).get(0));
+    }
+
+    @Test
     public void cachesIgnoringCaseAndTransactionId() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         DnsService service = new DnsService(q -> {

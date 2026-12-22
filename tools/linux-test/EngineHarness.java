@@ -1,9 +1,12 @@
 import io.github.er1ika.localvpn.engine.Desync;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
-import io.github.er1ika.localvpn.engine.TtlControl;
+import io.github.er1ika.localvpn.engine.SiteProbe;
+import io.github.er1ika.localvpn.engine.SocketControl;
+import io.github.er1ika.localvpn.engine.StrategyStore;
 import io.github.er1ika.localvpn.engine.TunDevice;
 import io.github.er1ika.localvpn.engine.VpnEngine;
+import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -14,10 +17,14 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Field;
 import java.nio.channels.SocketChannel;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Запускает настоящий движок VPN на Linux поверх интерфейса TUN. Нужны root и Java 22+.
  * Аргументы: имя интерфейса, способ (AUTO, NONE, SPLIT...), блокировать ли QUIC, адреса DoH.
+ * Если вместо интерфейса стоит «probe», вместо движка проверяет сайты из второго аргумента
+ * (через запятую) всеми способами, как кнопка в приложении.
  */
 public final class EngineHarness {
     /** Доля пакетов к приложению, которые «теряются»: проверка повторной отправки. */
@@ -88,18 +95,42 @@ public final class EngineHarness {
     }
 
     /** Нужен запуск с --add-opens для java.base/sun.nio.ch и java.base/java.io. */
-    private static final class LinuxTtl implements TtlControl {
+    private static final class LinuxSocket implements SocketControl {
         private final MethodHandle setsockopt = function("setsockopt",
                 FunctionDescriptor.of(INT, INT, INT, INT, ValueLayout.ADDRESS, INT));
+        private final MethodHandle send = function("send",
+                FunctionDescriptor.of(LONG, INT, ValueLayout.ADDRESS, LONG, INT));
+
+        private static int descriptor(SocketChannel channel) throws ReflectiveOperationException {
+            Field f = channel.getClass().getDeclaredField("fd");
+            f.setAccessible(true);
+            Field n = FileDescriptor.class.getDeclaredField("fd");
+            n.setAccessible(true);
+            return n.getInt(f.get(channel));
+        }
+
+        @Override
+        public File temporaryDirectory() {
+            return new File(System.getProperty("java.io.tmpdir"));
+        }
+
+        @Override
+        public void sendUrgent(SocketChannel channel, byte[] data) throws IOException {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment bytes = arena.allocateFrom(ValueLayout.JAVA_BYTE, data);
+                long sent = (long) send.invokeExact(descriptor(channel), bytes, (long) data.length, 1);
+                if (sent != data.length) throw new IOException("send");
+            } catch (IOException e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IOException(e);
+            }
+        }
 
         @Override
         public void setTtl(SocketChannel channel, int ttl) throws IOException {
             try (Arena arena = Arena.ofConfined()) {
-                Field f = channel.getClass().getDeclaredField("fd");
-                f.setAccessible(true);
-                Field n = FileDescriptor.class.getDeclaredField("fd");
-                n.setAccessible(true);
-                int fd = n.getInt(f.get(channel));
+                int fd = descriptor(channel);
                 int result = (int) setsockopt.invokeExact(fd, 0, 2, arena.allocateFrom(INT, ttl), 4);
                 if (result != 0) throw new IOException("setsockopt");
             } catch (IOException e) {
@@ -110,12 +141,44 @@ public final class EngineHarness {
         }
     }
 
+    /** Как в приложении, только в памяти: переживает смену сети, но не перезапуск. */
+    private static final class MemoryStore implements StrategyStore {
+        private final Map<String, Desync> saved = new HashMap<>();
+
+        @Override
+        public synchronized Map<String, Desync> load() {
+            return new HashMap<>(saved);
+        }
+
+        @Override
+        public synchronized void save(String site, Desync desync) {
+            if (desync == null) saved.remove(site);
+            else saved.put(site, desync);
+            System.err.println("запомнено: " + site + " " + desync);
+        }
+    }
+
+    private static void probe(String[] hosts, String dns) {
+        System.out.println("READY");
+        for (String host : hosts) {
+            for (Desync desync : SiteProbe.candidates()) {
+                System.out.println(host + " " + desync + " " + SiteProbe.check(host, "/bytes/300000",
+                        desync, new DohResolver(dns), new LinuxSocket()));
+            }
+        }
+        System.out.println("END");
+    }
+
     public static void main(String[] args) throws Throwable {
+        if (args[0].equals("probe")) {
+            probe(args[1].split(","), args[2]);
+            return;
+        }
         Desync desync = args[1].equals("AUTO") ? null : Desync.valueOf(args[1]);
         EngineConfig config = new EngineConfig(desync, Boolean.parseBoolean(args[2]));
         String[] dns = java.util.Arrays.copyOfRange(args, 3, args.length);
         VpnEngine engine = new VpnEngine(new LinuxTun(args[0]), config, new DohResolver(dns),
-                new LinuxTtl(), cause -> {
+                new LinuxSocket(), new MemoryStore(), cause -> {
                     System.out.println("LOST " + cause);
                     if (cause != null) cause.printStackTrace(System.out);
                     System.exit(1);
