@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Включает приложение в подключённом эмуляторе и проверяет, что трафик действительно идёт через него.
 
-    python3 tools/android-test.py app-debug.apk каталог_для_снимков
+    python3 tools/android-test/run.py app-debug.apk check.jar каталог_для_снимков
+
+check.jar — HttpsCheck.java, собранный d8 (см. .github/workflows/build.yml).
 """
 import re
 import subprocess
@@ -10,7 +12,7 @@ import time
 from pathlib import Path
 
 PACKAGE = "io.github.er1ika.localvpn"
-shots = Path(sys.argv[2])
+shots = Path(sys.argv[3])
 last = {}  # последние ответы — для сообщения об ошибке
 
 
@@ -72,6 +74,15 @@ def http_works():
     return "200 OK" in last["http"]
 
 
+def check_https():
+    urls = ["https://example.com/", "https://www.google.com/", "https://github.com/"]
+    last["https"] = shell("CLASSPATH=/data/local/tmp/check.jar app_process / HttpsCheck "
+                          + " ".join(urls) + " 2>&1", check=False)[-1500:]
+    print(last["https"])
+    if last["https"].count(" OK 200") != len(urls):
+        raise AssertionError("HTTPS через туннель")
+
+
 def tunnel_bytes():
     out = shell("cat /proc/net/dev", check=False)
     match = re.search(r"tun0:\s*(\d+)", out)
@@ -81,6 +92,7 @@ def tunnel_bytes():
 def main():
     shots.mkdir(parents=True, exist_ok=True)
     adb("install", "-r", sys.argv[1])
+    adb("push", sys.argv[2], "/data/local/tmp/check.jar")
     api = int(shell("getprop ro.build.version.sdk"))
     if api >= 33:
         shell(f"pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS")
@@ -98,12 +110,7 @@ def main():
     wait_for("HTTP через туннель", http_works)
     if tunnel_bytes() <= before:
         raise AssertionError("ответ пришёл мимо туннеля")
-    if api >= 34:
-        for site in ("example.com", "www.google.com", "github.com"):
-            command = f"curl -sSv -m 20 -o /dev/null -w '%{{http_code}}' https://{site} 2>&1"
-            last[site] = shell(command, check=False)[-400:]
-        for site in ("example.com", "www.google.com", "github.com"):
-            wait_for(f"HTTPS: {site}", lambda: last[site].endswith("200"), 1)
+    check_https()
     time.sleep(2)
     screenshot("2-on")
 
@@ -113,6 +120,7 @@ def main():
     tap("Обратный порядок пакетов")
     time.sleep(2)
     wait_for("работает после смены настройки", http_works)
+    check_https()
 
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
@@ -136,6 +144,7 @@ except Exception as e:
     screenshot("failure")
     log = adb("logcat", "-d", check=False)
     (shots / "logcat.txt").write_text(log)
+    last["texts"] = re.findall(r'(?:text|content-desc)="([^"]+)"', screen())
     last["focus"] = shell("dumpsys window | grep mCurrentFocus", check=False)
     important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
     print("\n".join(important))

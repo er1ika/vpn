@@ -66,5 +66,5 @@ DNS-сервера интернет не работает вообще.
 ```
 
 Сквозная проверка движка на Linux с настоящим TUN и симулятором DPI описана в начале
-`tools/linux-test/run.py`, проверка на эмуляторе — в `tools/android-test.py`. Всё это запускается в
+`tools/linux-test/run.py`, проверка на эмуляторе — в `tools/android-test/run.py`. Всё это запускается в
 GitHub Actions при каждом изменении.
