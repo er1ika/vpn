@@ -11,6 +11,7 @@ from pathlib import Path
 
 PACKAGE = "io.github.er1ika.localvpn"
 shots = Path(sys.argv[2])
+last = {}  # последние ответы — для сообщения об ошибке
 
 
 def adb(*command, check=True, binary=False):
@@ -63,8 +64,11 @@ def dns_works():
 
 
 def http_works():
-    request = r"printf 'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n' | nc -w 10 example.com 80"
-    return "200 OK" in shell(request, check=False)
+    # nc завершается, когда кончается ввод, поэтому держим его открытым до ответа.
+    request = (r"(printf 'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n'; sleep 3)"
+               " | nc -w 5 example.com 80 2>&1")
+    last["http"] = shell(request, check=False)[:300]
+    return "200 OK" in last["http"]
 
 
 def tunnel_bytes():
@@ -81,7 +85,6 @@ def main():
         shell(f"pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS")
     # Заменяет системный диалог согласия на VPN.
     shell(f"appops set {PACKAGE} ACTIVATE_VPN allow")
-    adb("logcat", "-c")
     shell(f"am start -W -n {PACKAGE}/.MainActivity")
     wait_for("главный экран", lambda: "Выключен" in screen())
     screenshot("1-off")
@@ -132,9 +135,9 @@ except Exception as e:
     screenshot("failure")
     log = adb("logcat", "-d", check=False)
     (shots / "logcat.txt").write_text(log)
-    important = [x for x in log.splitlines() if "AndroidRuntime" in x or PACKAGE in x][-15:]
+    important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
     print("\n".join(important))
     # Аннотация видна на странице запуска без открытия журнала.
-    message = "%0A".join([f"{type(e).__name__}: {e}"[:1500], *important])
+    message = "%0A".join([f"{type(e).__name__}: {e}"[:1500], str(last), *important])
     print(f"::error title=Проверка на Android::{message}")
     sys.exit(1)
