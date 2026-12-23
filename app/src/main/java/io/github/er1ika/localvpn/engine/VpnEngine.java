@@ -43,9 +43,9 @@ public final class VpnEngine {
     private static final long NEVER = Long.MAX_VALUE;
 
     final EngineConfig config;
-    /** null, если платформа не умеет менять TTL. */
-    final TtlControl ttlControl;
-    final StrategyMemory strategies = new StrategyMemory();
+    /** null, если платформа не даёт управлять сокетом. */
+    final SocketControl control;
+    final StrategyMemory strategies;
     /** Общий буфер чтения; им пользуется только поток движка. */
     final byte[] scratch = new byte[65536];
 
@@ -71,10 +71,12 @@ public final class VpnEngine {
     private volatile int connections;
 
     public VpnEngine(TunDevice tun, EngineConfig config, DnsResolver resolver,
-            TtlControl ttlControl, Listener listener) throws IOException {
+            SocketControl control, StrategyStore store, Listener listener) throws IOException {
         this.tun = tun;
         this.config = config;
-        this.ttlControl = ttlControl;
+        this.control = control;
+        strategies = new StrategyMemory(store);
+        tasks.add(strategies::reload);
         this.listener = listener;
         dns = new DnsService(resolver);
         selector = Selector.open();
@@ -105,9 +107,14 @@ public final class VpnEngine {
         post(() -> {
             for (TcpConnection c : new ArrayList<>(tcp.values())) c.reset();
             for (UdpSession s : new ArrayList<>(udp.values())) closeUdp(s);
-            strategies.clear(); // у другого оператора могут работать другие способы
+            strategies.reload(); // у другого оператора могут работать другие способы
             dns.clearCache();
         });
+    }
+
+    /** Сохранённые способы изменились снаружи. */
+    public void reloadStrategies() {
+        post(strategies::reload);
     }
 
     public long bytesUp() {

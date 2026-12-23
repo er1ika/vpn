@@ -3,7 +3,11 @@ package io.github.er1ika.localvpn.engine;
 import java.net.InetAddress;
 
 public final class EngineConfig {
-    public static final int MTU = 1500;
+    /**
+     * В интернет эти пакеты не уходят, поэтому их размер не ограничен сетью. Чем они крупнее, тем
+     * меньше переходов в ядро на каждый мегабайт и меньше нагрузка на процессор.
+     */
+    public static final int MTU = 9000;
     /** Адрес телефона внутри туннеля и адрес «DNS-сервера», который на самом деле — этот движок. */
     public static final String TUN_ADDRESS = "10.111.222.1";
     public static final String DNS_ADDRESS = "10.111.222.2";

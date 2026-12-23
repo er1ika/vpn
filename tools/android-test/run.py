@@ -50,10 +50,12 @@ def screen():
 def tap(text):
     pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
-    for _ in range(5):  # экран может ещё прокручиваться
+    for attempt in range(6):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
         if match:
             break
+        if attempt >= 2:  # на маленьком экране строка может быть ниже края
+            shell("input swipe 200 600 200 400")
         time.sleep(1)
     else:
         raise AssertionError(f"на экране нет «{text}»")
@@ -88,6 +90,53 @@ def check_https():
         raise AssertionError("HTTPS через туннель")
 
 
+def https_broken():
+    # Предыдущая неудачная проверка могла ещё не закончиться.
+    shell("pkill -f HttpsCheck", check=False)
+    try:
+        out = shell("CLASSPATH=/data/local/tmp/check.jar app_process / HttpsCheck https://example.com/"
+                    " 2>&1", check=False)
+    except subprocess.TimeoutExpired:
+        return True  # старые версии Android долго повторяют попытки сами
+    return " FAIL " in out
+
+
+def https_with_loss(ttl):
+    """HTTPS в сети, где пакеты с таким TTL теряются по дороге. Сама сеть эмулятора TTL не смотрит."""
+    rule = f"OUTPUT -p tcp --dport 443 -m ttl --ttl-eq {ttl} -j DROP"
+    shell(f"iptables -I {rule}")
+    try:
+        works = not https_broken()
+        packets = shell("iptables -nvL OUTPUT | grep -i ttl")
+        if packets.split()[0] == "0":
+            raise AssertionError(f"пакетов с TTL {ttl} не было")
+        return works
+    finally:
+        shell(f"iptables -D {rule}")
+
+
+def check_fake():
+    """Проверяет на ядре Android, что повторная передача заменяет подделку настоящими данными."""
+    tap("Маскировка имён сайтов")
+    wait_for("список способов", lambda: "Поддельный пакет" in screen())
+    tap("Поддельный пакет")
+    time.sleep(3)
+    if not https_broken():
+        raise AssertionError("подделка не отправлена")  # она должна была дойти до сервера
+    works = https_with_loss(5)
+    kernel = shell("uname -r")
+    print(f"::notice title=Поддельный пакет::ядро {kernel}: {'работает' if works else 'не работает'}")
+    # До 4.17 ядро может копировать данные sendfile(), и заменить их уже нельзя.
+    # Автоматический режим на таких телефонах обходится другими способами.
+    if not works and tuple(map(int, re.findall(r"\d+", kernel)[:2])) >= (4, 17):
+        raise AssertionError("вместо настоящих данных ушла подделка")
+
+
+def checked():
+    last["check"] = " ".join(re.findall(r'text="([^"]+)"', screen()))
+    return last["check"] or "Проверяем"  # снимок экрана мог не получиться
+
+
 def tunnel_bytes():
     out = shell("cat /proc/net/dev", check=False)
     match = re.search(r"tun0:\s*(\d+)", out)
@@ -96,6 +145,7 @@ def tunnel_bytes():
 
 def main():
     shots.mkdir(parents=True, exist_ok=True)
+    shell("settings put global hide_error_dialogs 1")  # эмулятор медленный, система может зависать
     adb("install", "-r", sys.argv[1])
     adb("push", sys.argv[2], "/data/local/tmp/check.jar")
     api = int(shell("getprop ro.build.version.sdk"))
@@ -125,23 +175,35 @@ def main():
         shell("cmd uimode night no")
         time.sleep(3)
 
+    tap("Проверить YouTube, Instagram, Discord")
+    wait_for("сайты проверены", lambda: "Проверяем" not in checked(), 200)
+    screenshot("3-check")
+    if last["check"].count("Открывается") != 3:
+        raise AssertionError("проверка сайтов")
+    shell("input keyevent BACK")
+    time.sleep(1)
+
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
-    screenshot("3-modes")
+    screenshot("4-modes")
     tap("Обратный порядок пакетов")
     time.sleep(2)
     wait_for("работает после смены настройки", http_works)
     check_https()
+    adb("root")
+    adb("wait-for-device")
+    if not https_with_loss(1):
+        raise AssertionError("потерянный пакет не отправлен повторно")
 
-    shell("input swipe 200 600 200 200")  # на маленьком экране строка ниже края
-    time.sleep(1)
+    check_fake()
+
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
     time.sleep(1)
-    screenshot("4-apps")
+    screenshot("5-apps")
     shell("input keyevent BACK")
     time.sleep(1)
-    shell("input swipe 200 200 200 700")
+    shell("input swipe 200 200 200 900")
     wait_for("возврат на главный экран", lambda: "Выключить VPN" in screen())
 
     tap("Выключить VPN")

@@ -23,9 +23,8 @@ import io.github.er1ika.localvpn.engine.PlainDnsResolver;
 import io.github.er1ika.localvpn.engine.Route;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.util.Collections;
-import java.util.List;
+import java.util.function.Supplier;
 
 /** Держит VPN включённым. Всё, что видит экран приложения, лежит в статических полях. */
 public final class LocalVpnService extends VpnService {
@@ -43,6 +42,8 @@ public final class LocalVpnService extends VpnService {
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile Network network;
+    /** Сеть появилась, но её адреса ещё не известны. Используется только в потоке обратных вызовов. */
+    private boolean networkChanged;
 
     /** Включает VPN, а если он уже включён — применяет новые настройки. */
     static void start(Context context) {
@@ -60,12 +61,20 @@ public final class LocalVpnService extends VpnService {
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network available) {
-                Network previous = network;
-                network = available;
+                networkChanged = !available.equals(network);
+            }
+
+            /** Система вызывает его сразу после onAvailable: теперь сеть можно узнать. */
+            @Override
+            public void onLinkPropertiesChanged(Network changed, LinkProperties link) {
+                if (!networkChanged) return;
+                networkChanged = false;
+                boolean first = network == null;
+                network = changed;
                 VpnEngine current = engine;
-                if (previous != null && !previous.equals(available) && current != null) {
-                    current.onNetworkChanged();
-                }
+                if (current == null) return;
+                if (first) current.reloadStrategies();
+                else current.onNetworkChanged();
             }
         };
         // Само приложение исключено из VPN, поэтому видит здесь настоящую сеть: Wi-Fi или сотовую.
@@ -108,7 +117,8 @@ public final class LocalVpnService extends VpnService {
         AndroidTun tun = new AndroidTun(descriptor);
         VpnEngine next = new VpnEngine(tun,
                 new EngineConfig(settings.mode().desync, settings.blockQuic()),
-                resolver(settings.dns()), new AndroidTtl(), this::onTunnelLost);
+                resolver(settings.dns(), connectivity, () -> network), new AndroidSocket(this),
+                new MethodStore(this), this::onTunnelLost);
         // Новый туннель уже заменил старый, поэтому при смене настроек трафик не идёт мимо VPN.
         VpnEngine previous = engine;
         next.start();
@@ -126,14 +136,13 @@ public final class LocalVpnService extends VpnService {
         }
     }
 
-    private DnsResolver resolver(Settings.Dns dns) {
-        return dns == Settings.Dns.SYSTEM
-                ? new PlainDnsResolver(this::systemDnsServers) : new DohResolver(dns.urls);
-    }
-
-    private List<InetAddress> systemDnsServers() {
-        LinkProperties link = connectivity.getLinkProperties(network);
-        return link == null ? Collections.emptyList() : link.getDnsServers();
+    static DnsResolver resolver(Settings.Dns dns, ConnectivityManager connectivity,
+            Supplier<Network> network) {
+        if (dns != Settings.Dns.SYSTEM) return new DohResolver(dns.urls);
+        return new PlainDnsResolver(() -> {
+            LinkProperties link = connectivity.getLinkProperties(network.get());
+            return link == null ? Collections.emptyList() : link.getDnsServers();
+        });
     }
 
     private void onTunnelLost(Throwable cause) {

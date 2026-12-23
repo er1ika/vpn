@@ -31,12 +31,22 @@ final class Settings {
         SPLIT(Desync.SPLIT),
         TLS_RECORD(Desync.TLS_RECORD),
         DISORDER(Desync.DISORDER),
+        MULTI_DISORDER(Desync.MULTI_DISORDER),
+        FAKE(Desync.FAKE),
+        FAKE_LOCAL(Desync.FAKE_LOCAL),
+        FAKE_FAR(Desync.FAKE_FAR),
+        URGENT(Desync.URGENT),
         OFF(Desync.NONE);
 
         final Desync desync;
 
         Mode(Desync desync) {
             this.desync = desync;
+        }
+
+        static Mode of(Desync desync) {
+            for (Mode mode : values()) if (mode.desync == desync) return mode;
+            throw new IllegalArgumentException(String.valueOf(desync));
         }
     }
 

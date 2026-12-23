@@ -66,14 +66,14 @@ def build_network():
     sh("ip -n lv-srv addr add 10.9.1.2/24 dev lv-d")
     sh("ip -n lv-srv neigh add 10.9.1.1 lladdr 02:00:00:00:00:0c dev lv-d")
     sh("ip -n lv-srv route add 10.9.0.0/24 via 10.9.1.1")
-    for last in (10, 11, 12, 13, 14, 53):
+    for last in (10, 11, 12, 13, 14, 15, 16, 53):
         sh(f"ip -n lv-srv addr add 203.0.113.{last}/32 dev lo")
     os.makedirs("/etc/netns/lv-app", exist_ok=True)
     Path("/etc/netns/lv-app/resolv.conf").write_text("nameserver 10.111.222.2\n")
 
 
 def make_certificates(d, java):
-    hosts = ("plain", "basic", "record", "strong", "dead")
+    hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze")
     names = ",".join(f"DNS:{h}.test" for h in hosts) + ",IP:203.0.113.53"
     sh(f"cd {d} && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lv-test "
        f"-addext 'subjectAltName={names}' -keyout server.key -out server.pem")
@@ -92,7 +92,7 @@ class Engine:
             "-cp", args.classes, "EngineHarness", "lv0", mode, str(block_quic).lower(),
             "https://203.0.113.53/dns-query")
         sh("ip -n lv-phone link set lv0 netns lv-app")
-        sh("ip -n lv-app link set lv0 mtu 1500 up")
+        sh("ip -n lv-app link set lv0 mtu 9000 up")
         sh("ip -n lv-app addr add 10.111.222.1/30 dev lv0")
         sh("ip -n lv-app route add default dev lv0")
 
@@ -134,6 +134,44 @@ def curl(host, certs, timeout=25):
                         "--cacert", f"{certs}/server.pem", f"https://{host}/"],
                        capture_output=True, text=True)
     return p.stdout or f"curl {p.returncode}"
+
+
+def curl_large(host, certs, *options):
+    """Загружает 300 КБ и возвращает размер полученного."""
+    p = subprocess.run(["ip", "netns", "exec", "lv-app", "curl", "-s", "-m", "30", *options,
+                        "-o", "/dev/null", "-w", "%{size_download}\n",
+                        "--cacert", f"{certs}/server.pem", f"https://{host}/bytes/300000"],
+                       capture_output=True, text=True)
+    return int(p.stdout.splitlines()[-1])
+
+
+def freeze(certs):
+    size = curl_large("freeze.test", certs)
+    if size > 20000:
+        raise AssertionError(f"заморозка не сработала: {size}")
+    # После обрыва браузер подключается заново — и попадает на следующий способ.
+    expect(curl_large("freeze.test", certs), 300000)
+
+
+def probe(args, certs):
+    """То же, что кнопка проверки в приложении."""
+    p = spawn("lv-phone", args.java, "--enable-native-access=ALL-UNNAMED",
+              "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED",
+              f"-Djavax.net.ssl.trustStore={certs}/trust.p12",
+              "-Djavax.net.ssl.trustStorePassword=password", "-cp", args.classes, "EngineHarness",
+              "probe", "record.test,freeze.test,smart.test,missing.test",
+              "https://203.0.113.53/dns-query")
+    results = {}
+    while (line := p.stdout.readline().strip()) != "END":
+        host, method, result = line.split()
+        results[host, method] = result
+    for host, method, wanted in (
+            ("record", "SPLIT", "NO_ANSWER"), ("record", "TLS_RECORD", "OK"),
+            ("record", "URGENT", "OK"), ("freeze", "SPLIT", "FROZEN"), ("freeze", "TLS_RECORD", "OK"),
+            ("smart", "MULTI_DISORDER", "NO_ANSWER"), ("smart", "FAKE", "OK"),
+            ("smart", "FAKE_FAR", "OK"), ("missing", "SPLIT", "NO_DNS")):
+        if results[f"{host}.test", method] != wanted:
+            raise AssertionError(f"{host} {method}: {results[f'{host}.test', method]}, а не {wanted}")
 
 
 def dns(name, kind):
@@ -387,16 +425,28 @@ def run_checks(args, certs):
         site("strong", works=False, timeout=4)
     with Engine(args, certs, "DISORDER"):
         site("strong")
+        site("smart", works=False, timeout=4)
+    with Engine(args, certs, "MULTI_DISORDER"):
+        site("strong")
+    with Engine(args, certs, "FAKE"):
+        site("plain")
+        site("smart")
+        check("загрузка после подделки",
+              lambda: expect(curl_large("smart.test", certs), 300000))
+    with Engine(args, certs, "URGENT"):
+        site("record")
+    check("проверка сайтов кнопкой", lambda: probe(args, certs))
 
     print("Автоматический режим")
     with Engine(args, certs, "AUTO") as engine:
         check("DNS: шифрование, кэш, фильтр IPv6 и ECH", dns_checks)
-        for host in ("plain", "basic", "record", "strong"):
+        for host in ("plain", "basic", "record", "strong", "smart"):
             site(host)
-        for host in ("record", "strong"):
+        for host in ("record", "strong", "smart"):
             check(f"{host}.test повторно: способ запомнен",
                   lambda h=host: expect(curl(f"{h}.test", certs, 3), f"hello {h}.test"))
         site("dead", works=False, timeout=4)
+        check("заморозка после 16 КБ распознана", lambda: freeze(certs))
         check("закрытый порт сразу даёт отказ", refused)
         check("сервер говорит первым", banner)
         check("незавершённый ClientHello", partial_hello)
@@ -410,6 +460,8 @@ def run_checks(args, certs):
         check("медленное приложение", lambda: download(20, pause=4))
         check("200 соединений одновременно", lambda: parallel(200))
         check("смена сети", lambda: network_change(engine))
+        check("после смены сети способ не подбирается заново",
+              lambda: expect(curl("smart.test", certs, 1), "hello smart.test"))
         check("все соединения закрыты", lambda: no_leaks(engine))
         check("покой", lambda: idle_cpu(engine))
 
