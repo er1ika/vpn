@@ -44,6 +44,14 @@ def spawn(ns, *command):
     return p
 
 
+def enter_namespace(path):
+    """Переносит текущий поток в другое сетевое пространство."""
+    with open(path) as ns:
+        # os.setns появился только в Python 3.12
+        if ctypes.CDLL(None, use_errno=True).setns(ns.fileno(), CLONE_NEWNET):
+            raise OSError(ctypes.get_errno(), "setns")
+
+
 def cleanup():
     for p in processes:
         p.kill()
@@ -375,11 +383,71 @@ def telegram(ip, wanted, *requests, within=20):
 
 def telegram_closed(ip):
     try:
-        with mtproto.Client(ip, 30) as c:
+        with mtproto.Client(ip, 6) as c:
             name = c.ask((0, 0))
-    except (EOFError, ConnectionResetError):
+    except TimeoutError:  # соединение ждёт, а не обрывается: иначе приложение открывало бы новые
         return
     raise AssertionError(f"неожиданно открылось: {name}")
+
+
+def new_connections(seconds):
+    """Считает соединения, которые телефон открывает в сеть, по адресам. Возвращает функцию."""
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+    seen = {}
+
+    def count():
+        with s:
+            s.settimeout(1)
+            while time.time() < deadline:
+                try:
+                    ip = s.recvfrom(65536)[0][14:]
+                except TimeoutError:
+                    continue
+                if ip[9] == 6 and ip[33] & 0x12 == 2 and ip[12] == 10:
+                    seen[bytes(ip[12:24])] = socket.inet_ntoa(ip[16:20])
+
+    s.bind(("lv-a", 0))
+    deadline = time.time() + seconds
+    thread = threading.Thread(target=count)
+    thread.start()
+
+    def result():
+        thread.join()
+        return list(seen.values())
+    return result
+
+
+def storm(certs):
+    """Все пути закрыты, а Telegram переподключается без остановки. Остальное обязано работать."""
+    seconds = 30
+    stop = time.time() + seconds
+
+    def app(ip):
+        while time.time() < stop:
+            try:
+                with mtproto.Client(ip, 12) as c:
+                    c.ask((0, 0))
+            except OSError:
+                time.sleep(0.1)
+
+    here = os.open("/proc/thread-self/ns/net", os.O_RDONLY)
+    enter_namespace("/run/netns/lv-phone")
+    connections = new_connections(seconds)
+    enter_namespace(f"/proc/self/fd/{here}")
+    os.close(here)
+    threads = [threading.Thread(target=app, args=(ip,)) for ip in mtproto.DATACENTERS
+               for _ in range(5)]
+    for t in threads:
+        t.start()
+    for host in ("plain", "record", "smart"):
+        expect(curl(f"{host}.test", certs, 10), f"hello {host}.test")
+    for t in threads:
+        t.join()
+    addresses = connections()
+    dns_connections = addresses.count("203.0.113.53")
+    if len(addresses) > 150 or dns_connections > 10:
+        raise AssertionError(f"соединений: {len(addresses)}, из них с DNS: {dns_connections}")
+    return f"соединений: {len(addresses)}, из них с DNS: {dns_connections}"
 
 
 def telegram_checks(certs):
@@ -433,12 +501,15 @@ def main():
         make_certificates(certs, args.java)
         spawn("lv-srv", sys.executable, str(HERE / "servers.py"), certs, "remote")
         spawn("lv-phone", sys.executable, str(HERE / "servers.py"), certs, "direct")
-        spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c")
-        with open("/run/netns/lv-app") as ns:
-            # os.setns появился только в Python 3.12
-            if ctypes.CDLL(None, use_errno=True).setns(ns.fileno(), CLONE_NEWNET):
-                raise OSError(ctypes.get_errno(), "setns")
+        dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c")
+        enter_namespace("/run/netns/lv-app")
         run_checks(args, certs)
+        dpi.kill()
+        spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "closed")
+        print("Telegram закрыт полностью")
+        with Engine(args, certs, "AUTO", telegram_spare=True) as engine:
+            check("остальные сайты работают, сеть не забита", lambda: storm(certs))
+            check("все соединения закрыты", lambda: no_leaks(engine))
     finally:
         cleanup()
         shutil.rmtree(certs, ignore_errors=True)

@@ -160,6 +160,7 @@ def main():
     if role == "remote":
         for ip in {*NAMES.values(), *ENTRANCES, "203.0.113.53"}:
             https(ip, certs)
+        threading.Thread(target=Server((SPARE, 80), Handler).serve_forever, daemon=True).start()
         for ip in mtproto.DATACENTERS:
             tcp(443, mtproto.serve_direct, ip)
     else:

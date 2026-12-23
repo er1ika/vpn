@@ -16,6 +16,7 @@ DATACENTERS = ("149.154.167.51", "149.154.165.111", "149.154.175.50", "149.154.1
                "149.154.171.5", "91.105.192.100")
 SILENT = "kws3.web.telegram.org"  # соглашается на WebSocket, но на запросы не отвечает
 NAME = 40
+REQ_PQ, RES_PQ = bytes.fromhex("f18e7ebe"), bytes.fromhex("63241605")
 
 crypto = ctypes.CDLL(ctypes.util.find_library("crypto"))
 crypto.EVP_CIPHER_CTX_new.restype = crypto.EVP_aes_256_ctr.restype = ctypes.c_void_p
@@ -75,6 +76,10 @@ class Datacenter:
             if one_packet and self.pending:
                 raise ValueError("два пакета в одном кадре")
             request = content(packet)
+            if request[20:24] == REQ_PQ:  # настоящий запрос: им приложение проверяет путь
+                reply = RES_PQ + request[24:40] + bytes(44)
+                answers.append(self.encrypt(pack(bytes(16) + struct.pack("<I", len(reply)) + reply)))
+                continue
             wanted = int.from_bytes(request[:4], "little")
             body = self.name + hashlib.sha256(request).digest() + bytes(range(256)) * (wanted // 256)
             answers.append(self.encrypt(pack(body)))

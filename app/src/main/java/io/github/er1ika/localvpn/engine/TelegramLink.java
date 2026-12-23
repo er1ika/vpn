@@ -83,7 +83,7 @@ abstract class TelegramLink implements Closeable {
         }
     }
 
-    /** Вход, через который работает Telegram в браузере: WebSocket внутри обычного HTTPS. */
+    /** Вход, через который работает Telegram в браузере: WebSocket поверх HTTPS или HTTP. */
     static final class Web extends TelegramLink {
         private static final int BINARY = 2;
         private static final int CLOSE = 8;
@@ -91,7 +91,7 @@ abstract class TelegramLink implements Closeable {
         private static final int PONG = 10;
         private static final int MAX_HEADERS = 16 * 1024;
 
-        private final TlsClient tls;
+        private final Wire wire;
         /** Записать в заголовок потока; 0 — не нужно: датацентр виден из имени сервера. */
         private final int datacenter;
         private final byte[] header = new byte[Telegram.HEADER];
@@ -109,8 +109,8 @@ abstract class TelegramLink implements Closeable {
         private final ByteArrayOutputStream received = new ByteArrayOutputStream();
         private final ByteArrayOutputStream service = new ByteArrayOutputStream();
 
-        Web(TlsClient tls, int datacenter) {
-            this.tls = tls;
+        Web(Wire wire, int datacenter) {
+            this.wire = wire;
             this.datacenter = datacenter;
         }
 
@@ -118,19 +118,19 @@ abstract class TelegramLink implements Closeable {
         int upgrade(String host, long timeout) throws IOException {
             byte[] random = new byte[16];
             ThreadLocalRandom.current().nextBytes(random);
-            tls.send(("GET /apiws HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\n"
+            wire.request(("GET /apiws HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\n"
                     + "Connection: Upgrade\r\nSec-WebSocket-Key: "
                     + Base64.getEncoder().encodeToString(random)
                     + "\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n"
                     + "Origin: https://web.telegram.org\r\nUser-Agent: " + SiteProbe.AGENT + "\r\n\r\n")
-                    .getBytes(StandardCharsets.US_ASCII), timeout);
+                    .getBytes(StandardCharsets.US_ASCII), host, timeout);
             StringBuilder answer = new StringBuilder();
             int end;
             while ((end = answer.indexOf("\r\n\r\n")) < 0) {
-                if (answer.length() > MAX_HEADERS || tls.read(timeout) <= 0) {
+                if (answer.length() > MAX_HEADERS || wire.read(timeout) <= 0) {
                     throw new IOException("нет ответа на переход к WebSocket");
                 }
-                while (tls.plain.hasRemaining()) answer.append((char) (tls.plain.get() & 0xff));
+                while (wire.plain.hasRemaining()) answer.append((char) (wire.plain.get() & 0xff));
             }
             String[] status = answer.substring(0, answer.indexOf("\r\n")).split(" ");
             int code;
@@ -183,8 +183,8 @@ abstract class TelegramLink implements Closeable {
                     sending = ByteBuffer.wrap(queue.toByteArray());
                     queue.reset();
                 }
-                tls.offer(sending);
-                if (!tls.flush()) return false;
+                wire.offer(sending);
+                if (!wire.flush()) return false;
                 if (!sending.hasRemaining()) return queue.size() == 0;
             }
         }
@@ -192,10 +192,10 @@ abstract class TelegramLink implements Closeable {
         @Override
         byte[] receive() throws IOException {
             while (received.size() == 0 && !closed) {
-                int n = tls.read(0);
+                int n = wire.read(0);
                 if (n == 0) return NOTHING;
                 if (n < 0) return null;
-                parse(tls.plain);
+                parse(wire.plain);
             }
             if (received.size() == 0) return null;
             byte[] result = received.toByteArray();
@@ -235,17 +235,17 @@ abstract class TelegramLink implements Closeable {
 
         @Override
         boolean incomplete() {
-            return left > 0 || prefixSize > 0 || tls.incomplete();
+            return left > 0 || prefixSize > 0 || wire.incomplete();
         }
 
         @Override
         SelectionKey key() {
-            return tls.key;
+            return wire.key;
         }
 
         @Override
         public void close() {
-            tls.close();
+            wire.close();
         }
     }
 }

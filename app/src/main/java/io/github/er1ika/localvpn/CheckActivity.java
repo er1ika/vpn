@@ -18,7 +18,9 @@ import io.github.er1ika.localvpn.engine.SocketControl;
 import io.github.er1ika.localvpn.engine.TelegramProbe;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /** Проверяет известные сервисы всеми способами и запоминает подошедшие для текущей сети. */
 public final class CheckActivity extends Activity {
@@ -120,22 +122,32 @@ public final class CheckActivity extends Activity {
     private void checkTelegram(DnsResolver resolver, SocketControl control) {
         boolean spare = settings.telegramSpare();
         EngineConfig config = new EngineConfig(null, true, spare);
-        int closed;
+        Map<Integer, TelegramProbe.Way> ways;
         try {
-            closed = TelegramProbe.unreachable(config, resolver, control, store).size();
+            ways = TelegramProbe.check(config, resolver, control, store);
         } catch (InterruptedException e) {
             return; // экран закрыт
         }
-        String text;
+        int closed = Collections.frequency(ways.values(), TelegramProbe.Way.CLOSED);
+        StringBuilder text = new StringBuilder();
         if (closed == 0) {
-            text = getString(R.string.telegram_ok);
+            text.append(getString(R.string.telegram_ok));
         } else {
-            text = (closed == TelegramProbe.total() ? getString(R.string.telegram_closed)
-                    : getString(R.string.telegram_partial, closed, TelegramProbe.total()))
-                    + " " + getString(spare ? R.string.telegram_spare_failed : R.string.telegram_try_spare);
+            text.append(closed == ways.size() ? getString(R.string.telegram_closed)
+                    : getString(R.string.telegram_partial, closed, ways.size()));
+            text.append(' ').append(getString(
+                    spare ? R.string.telegram_spare_failed : R.string.telegram_try_spare));
         }
-        finished(() -> show(Service.TELEGRAM, text,
-                closed == TelegramProbe.total() ? R.color.error : R.color.accent));
+        // По снимку экрана с этой строкой видно, что именно закрыто.
+        String[] names = getResources().getStringArray(R.array.telegram_ways);
+        String separator = "\n";
+        for (Map.Entry<Integer, TelegramProbe.Way> e : ways.entrySet()) {
+            text.append(separator).append(e.getKey()).append(": ").append(names[e.getValue().ordinal()]);
+            separator = ", ";
+        }
+        String result = text.toString();
+        int color = closed == ways.size() ? R.color.error : R.color.accent;
+        finished(() -> show(Service.TELEGRAM, result, color));
     }
 
     private static Result checkPages(Service service, Desync method, DnsResolver resolver,

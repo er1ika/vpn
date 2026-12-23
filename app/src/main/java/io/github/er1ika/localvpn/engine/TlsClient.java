@@ -1,6 +1,5 @@
 package io.github.er1ika.localvpn.engine;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
@@ -19,16 +18,11 @@ import javax.net.ssl.SSLParameters;
  * TLS поверх уже подключённого неблокирующего сокета, с проверкой сертификата и маскировкой
  * ClientHello. Обычный SSLSocket не подходит: он не даёт вмешаться в отправку ClientHello.
  */
-final class TlsClient implements Closeable {
+final class TlsClient extends Wire {
     private static final ByteBuffer EMPTY = ByteBuffer.allocate(0);
     /** Внутренний ответ {@link #unwrap}: данных пока нет. */
     private static final int NOTHING = -2;
 
-    final SelectionKey key;
-    /** Расшифрованное последним вызовом {@link #read}. */
-    final ByteBuffer plain;
-    private final SocketChannel channel;
-    private final Selector selector;
     private final SSLEngine tls;
     private final ByteBuffer incoming; // зашифрованное, готово к чтению
     private final ByteBuffer outgoing; // зашифрованное, готово к дозаписи
@@ -36,10 +30,7 @@ final class TlsClient implements Closeable {
     private boolean ended;
 
     TlsClient(SocketChannel channel, Selector selector, String host) throws IOException {
-        this.channel = channel;
-        this.selector = selector;
-        SelectionKey existing = channel.keyFor(selector);
-        key = existing != null ? existing : channel.register(selector, 0);
+        super(channel, selector);
         try {
             tls = SSLContext.getDefault().createSSLEngine(host, 443);
         } catch (java.security.NoSuchAlgorithmException e) {
@@ -66,12 +57,7 @@ final class TlsClient implements Closeable {
         ClientHello parsed = ClientHello.parse(hello, hello.length);
         if (parsed == null) throw new SSLException("непонятный ClientHello");
         sender = new HelloSender(channel, control, desync.plan(hello, parsed));
-        try {
-            while (sender.advance()) Thread.sleep(HelloSender.PAUSE_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException(e);
-        }
+        send(sender);
         while (true) {
             switch (tls.getHandshakeStatus()) {
                 case NEED_TASK:
@@ -95,13 +81,6 @@ final class TlsClient implements Closeable {
         for (Runnable task; (task = tls.getDelegatedTask()) != null; ) task.run();
     }
 
-    private boolean await(int operation, long timeout) throws IOException {
-        if (timeout <= 0) return false;
-        key.interestOps(operation);
-        selector.selectedKeys().clear();
-        return selector.select(timeout) > 0;
-    }
-
     /** Шифрует и отправляет всё, при необходимости дожидаясь места в буфере сокета. */
     void send(byte[] data, long timeout) throws IOException {
         ByteBuffer left = ByteBuffer.wrap(data);
@@ -111,7 +90,12 @@ final class TlsClient implements Closeable {
         }
     }
 
-    /** Шифрует столько, сколько помещается в буфер. Ничего не отправляет. */
+    @Override
+    void request(byte[] request, String host, long timeout) throws IOException {
+        send(request, timeout);
+    }
+
+    @Override
     void offer(ByteBuffer data) throws IOException {
         while (data.hasRemaining() && outgoing.remaining() >= tls.getSession().getPacketBufferSize()) {
             if (tls.wrap(data, outgoing).getStatus() != SSLEngineResult.Status.OK) {
@@ -120,7 +104,7 @@ final class TlsClient implements Closeable {
         }
     }
 
-    /** Отправляет без ожидания; true — буфер пуст. */
+    @Override
     boolean flush() throws IOException {
         outgoing.flip();
         channel.write(outgoing);
@@ -136,10 +120,7 @@ final class TlsClient implements Closeable {
         }
     }
 
-    /**
-     * Читает в {@link #plain}. Возвращает число байтов, 0 — за это время ничего не пришло, -1 —
-     * соединение закрыто. С нулевым timeout не ждёт.
-     */
+    @Override
     int read(long timeout) throws IOException {
         while (true) {
             int n = unwrap(timeout);
@@ -161,6 +142,7 @@ final class TlsClient implements Closeable {
     }
 
     /** Пришла только часть TLS-записи. */
+    @Override
     boolean incomplete() {
         return incoming.hasRemaining();
     }
