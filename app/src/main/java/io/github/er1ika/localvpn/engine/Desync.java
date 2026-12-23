@@ -1,5 +1,6 @@
 package io.github.er1ika.localvpn.engine;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -76,28 +77,43 @@ public enum Desync {
 
     /** Как отправить поток b, в начале которого лежит разобранный ClientHello. */
     List<Step> plan(byte[] b, ClientHello hello) {
-        List<Step> steps = new ArrayList<>();
-        if (this == NONE) {
-            add(steps, b, 0, b.length, 0);
-            return steps;
-        }
+        if (this == NONE) return plan(b, 0, 0, null);
         boolean records = this != SPLIT && this != URGENT;
         byte[][] parts = ClientHello.split(b, b.length, hello.splitAt, records);
         byte[] all = Arrays.copyOf(parts[0], parts[0].length + parts[1].length);
         System.arraycopy(parts[1], 0, all, parts[0].length, parts[1].length);
-        int middle = hello.splitAt;
+        return plan(all, hello.nameAt, hello.splitAt,
+                fakeHost == null ? null : ClientHello.fake(fakeHost, all.length - 1));
+    }
+
+    /** То же для запроса HTTP. Записей TLS в нём нет, поэтому TLS_RECORD не отличается от SPLIT. */
+    List<Step> planHttp(byte[] request, int nameAt, int splitAt) {
+        byte[] fake = null;
         if (fakeHost != null) {
-            int covered = all.length - 1; // последний байт дойдёт и заставит сервер просить остальное
-            byte[] real = Arrays.copyOf(all, covered);
-            steps.add(new Step(real, fakeTtl, ClientHello.fake(fakeHost, covered), false));
+            fake = new byte[request.length - 1];
+            Arrays.fill(fake, (byte) 'a');
+            byte[] start = ("GET / HTTP/1.1\r\nHost: " + fakeHost + "\r\nCookie: ")
+                    .getBytes(StandardCharsets.US_ASCII);
+            System.arraycopy(start, 0, fake, 0, Math.min(start.length, fake.length));
+        }
+        return plan(request, nameAt, splitAt, fake);
+    }
+
+    private List<Step> plan(byte[] all, int nameAt, int middle, byte[] fake) {
+        List<Step> steps = new ArrayList<>();
+        if (this == NONE) {
+            add(steps, all, 0, all.length, 0);
+        } else if (fake != null) {
+            int covered = fake.length; // последний байт дойдёт и заставит сервер просить остальное
+            steps.add(new Step(Arrays.copyOf(all, covered), fakeTtl, fake, false));
             add(steps, all, covered, all.length, 0);
         } else if (this == URGENT) {
             steps.add(new Step(Arrays.copyOf(all, middle), 0, null, true));
             add(steps, all, middle, all.length, 0);
         } else if (this == MULTI_DISORDER) {
             add(steps, all, 0, 1, 1);
-            add(steps, all, 1, hello.nameAt + 1, 0);
-            add(steps, all, hello.nameAt + 1, middle, 1);
+            add(steps, all, 1, nameAt + 1, 0);
+            add(steps, all, nameAt + 1, middle, 1);
             add(steps, all, middle, all.length, 0);
         } else {
             add(steps, all, 0, middle, this == DISORDER ? 1 : 0);

@@ -6,6 +6,7 @@ strong.test — ещё и разбирает TLS-записи, но сдаётс
 smart.test  — собирает поток в любом порядке и верит первому имени, которое увидел;
 freeze.test — как record.test, но пропускает ответ сервера и замораживает его после 16 КБ;
 dead.test   — недоступен всегда;
+203.0.113.17 — чужие домены Telegram: любое соединение TLS теряется, HTTP проходит;
 Telegram    — адреса датацентров закрыты, кроме двух; из входов закрыты два адреса, а на третьем
               соединения с telegram.org режутся, как у record.test.
 
@@ -16,12 +17,13 @@ import socket
 import struct
 import sys
 
-MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze"}
+MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze", 17: "tls"}
 TELEGRAM = {
     "149.154.167.51": "dead", "149.154.165.111": "dead", "149.154.175.50": "dead",
     "91.105.192.100": "dead", "149.154.167.220": "dead", "149.154.170.100": "dead",
     "149.154.174.100": "record",
 }
+ALL_CLOSED = sys.argv[3:] == ["closed"]  # закрыты вообще все адреса Telegram и запасные домены
 ALLOWED = b"www.google.com"
 HOPS_BEHIND = 10
 FREEZE_AFTER = 16_000
@@ -96,6 +98,8 @@ def answer(ip):
 def verdict(ip):
     """Возвращает 'pass', 'drop' или 'reset' для пакета от клиента."""
     mode = MODES.get(ip[19]) if ip[16] == 203 else TELEGRAM.get(socket.inet_ntoa(ip[16:20]))
+    if ALL_CLOSED and ip[9] == 6 and (ip[16] in (149, 91) or ip[19] == 17):
+        mode = "dead"
     if not mode or ip[9] != 6:
         return "pass"
     if mode == "dead":
@@ -114,6 +118,9 @@ def verdict(ip):
         return "drop"
     if not payload or flow.gave_up and mode == "smart":
         return "pass"
+    if mode == "tls":
+        flow.blocked = payload[0] == 0x16
+        return "drop" if flow.blocked else "pass"
     host = (mode + ".test").encode() if ip[16] == 203 else b"telegram.org"
     if mode == "basic":
         found = host in payload

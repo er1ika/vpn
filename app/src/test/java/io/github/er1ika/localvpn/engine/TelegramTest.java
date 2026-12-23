@@ -27,6 +27,7 @@ public class TelegramTest {
         assertEquals(2, Telegram.datacenter(ip("149.154.167.51")));
         assertEquals(-4, Telegram.datacenter(ip("149.154.164.250")));
         assertEquals(5, Telegram.datacenter(ip("91.108.57.1")));
+        assertEquals(1, Telegram.datacenter(ip("149.154.175.58")));
         assertEquals(0, Telegram.datacenter(ip("149.154.167.99"))); // сайт, а не датацентр
     }
 
@@ -96,6 +97,20 @@ public class TelegramTest {
     }
 
     @Test
+    public void httpRequestIsNotChanged() {
+        String request = "GET /apiws HTTP/1.1\r\nHost: kws2.example.co.uk\r\n\r\n";
+        int name = request.indexOf("kws2");
+        for (Desync desync : Desync.values()) {
+            StringBuilder sent = new StringBuilder();
+            for (Desync.Step step : desync.planHttp(request.getBytes(), name, name + 9)) {
+                sent.append(new String(step.data));
+                if (step.fake != null) assertEquals(step.data.length, step.fake.length);
+            }
+            assertEquals(request, sent.toString());
+        }
+    }
+
+    @Test
     public void spareRoutesNeedPermission() {
         for (boolean spare : new boolean[] {false, true}) {
             TelegramBridge bridge = new TelegramBridge(new EngineConfig(null, true, spare),
@@ -108,10 +123,16 @@ public class TelegramTest {
                         @Override
                         public void save(String site, Desync desync) {}
                     }));
-            List<TelegramBridge.Route> routes = bridge.routes(ip("149.154.167.51"), 443, -2);
-            assertEquals(spare ? 5 : 2, routes.size());
-            assertEquals("kws2-1.web.telegram.org", routes.get(0).host);
-            assertEquals(null, routes.get(routes.size() - 1).host);
+            List<TelegramBridge.Route> routes = new ArrayList<>();
+            List<Long> delays = new ArrayList<>();
+            bridge.plan(2, 0, routes, delays);
+            assertEquals(spare ? 8 : 2, routes.size());
+            assertEquals("kws2-1.web.telegram.org", routes.get(0).host(true));
+            assertEquals(spare, routes.stream().anyMatch(r -> r.domain != null));
+            for (int k = 1; k < delays.size(); k++) assertTrue(delays.get(k) >= delays.get(k - 1));
+            routes.clear();
+            bridge.plan(Telegram.MEDIA_DATACENTER, 0, routes, delays); // веб-входа нет
+            assertEquals(spare ? 7 : 1, routes.size());
         }
     }
 }

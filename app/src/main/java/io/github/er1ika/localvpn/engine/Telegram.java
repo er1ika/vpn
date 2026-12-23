@@ -54,6 +54,16 @@ final class Telegram {
         {"203", "91.105.192.100"},
     };
     private static final int[][] RANGES = new int[NETWORKS.length][];
+    /** Соседние адреса принадлежат тому же датацентру: сеть, маска, номер. */
+    private static final int[][] AREAS = {
+        {EngineConfig.ipToInt("91.108.56.0"), -1 << 10, 5},
+        {EngineConfig.ipToInt("149.154.171.0"), -1 << 8, 5},
+        {EngineConfig.ipToInt("149.154.175.48"), -1 << 4, 1},
+        {EngineConfig.ipToInt("149.154.175.96"), -1 << 4, 3},
+        {EngineConfig.ipToInt("149.154.167.40"), -1 << 3, 2},
+        {EngineConfig.ipToInt("149.154.167.48"), -1 << 3, 2},
+        {EngineConfig.ipToInt("149.154.167.88"), -1 << 3, 4},
+    };
     private static final Map<Integer, Integer> BY_ADDRESS = new HashMap<>();
     private static final Map<Integer, Integer> MAIN_ADDRESS = new HashMap<>();
 
@@ -83,7 +93,10 @@ final class Telegram {
     static int datacenter(int ip) {
         Integer known = BY_ADDRESS.get(ip);
         if (known != null) return known;
-        return (ip & -1 << 10) == EngineConfig.ipToInt("91.108.56.0") ? 5 : 0; // вся сеть — DC5
+        for (int i = 0; i < AREAS.length; i++) {
+            if ((ip & AREAS[i][1]) == AREAS[i][0]) return AREAS[i][2];
+        }
+        return 0;
     }
 
     static int mainAddress(int datacenter) {

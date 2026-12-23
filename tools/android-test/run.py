@@ -47,15 +47,15 @@ def screen():
     return shell("cat /sdcard/ui.xml", check=False)
 
 
-def tap(text):
+def tap(text, up=False):
     pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
     for attempt in range(6):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
         if match:
             break
-        if attempt >= 2:  # на маленьком экране строка может быть ниже края
-            shell("input swipe 200 600 200 400")
+        if attempt >= 2:  # на маленьком экране строка может быть ниже края или, в списке, выше
+            shell("input swipe 200 400 200 600" if up else "input swipe 200 600 200 400")
         time.sleep(1)
     else:
         raise AssertionError(f"на экране нет «{text}»")
@@ -64,7 +64,7 @@ def tap(text):
 
 
 def tunnel_up():
-    return "10.111.222.1" in shell("ip addr show tun0", check=False)
+    return "10.111.222.1" in shell("ip addr", check=False)  # после смены настроек это уже tun1
 
 
 def dns_works():
@@ -91,6 +91,7 @@ def check_https():
 
 
 DATACENTERS = ("149.154.175.50", "149.154.167.51", "149.154.175.100", "149.154.167.91", "149.154.171.5")
+ENTRANCES = ("149.154.174.100", "149.154.167.220", "149.154.167.99", "149.154.170.100")
 
 
 def telegram_answers():
@@ -102,10 +103,29 @@ def telegram_answers():
     return last["telegram"].count(" OK")
 
 
-def block_telegram():
-    """Закрывает адреса датацентров, как это делают провайдеры. Туннель не трогает."""
-    for ip in DATACENTERS:
-        shell(f"iptables -I OUTPUT ! -o tun0 -d {ip} -j DROP")
+def block(addresses):
+    """Закрывает адреса, как это делают провайдеры. Туннель не трогает."""
+    for ip in addresses:
+        shell(f"iptables -I OUTPUT ! -o tun+ -d {ip} -j DROP")
+
+
+def check_spare():
+    """Запасной путь включают на ходу, когда закрыт и веб-вход. Остальное обязано работать."""
+    # Поддельный пакет в этой сети доходит до сервера и ломает HTTPS сам по себе.
+    tap("Маскировка имён сайтов")
+    wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
+    tap("Автоматически", up=True)
+    time.sleep(2)
+    check_https()
+    block(ENTRANCES)
+    tap("Запасной путь для Telegram")
+    time.sleep(3)
+    check_https()
+    answers = telegram_answers()
+    print(f"::notice title=Запасной путь Telegram::{last['telegram']}".replace("\n", "%0A"))
+    if not answers:  # серверы чужие, поэтому не требуем ответа от всех датацентров
+        raise AssertionError("запасной путь Telegram")
+    check_https()
 
 
 def https_broken():
@@ -215,11 +235,12 @@ def main():
 
     check_fake()
 
-    block_telegram()
+    block(DATACENTERS)
     answers = telegram_answers()
     print(f"::notice title=Telegram через VPN::{last['telegram']}".replace("\n", "%0A"))
     if answers != len(DATACENTERS):
         raise AssertionError("Telegram через VPN при закрытых датацентрах")
+    check_spare()
 
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
