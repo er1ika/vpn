@@ -1,0 +1,38 @@
+name: experiment
+on: push
+permissions: {contents: read, checks: write}
+jobs:
+  x:
+    runs-on: ubuntu-24.04
+    steps:
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          cat > x.py <<'P'
+          import json,subprocess,urllib.request,concurrent.futures as cf,os,struct
+          nets={'jp':'126.0.0.0','de':'88.198.0.0','uk':'81.2.69.0','fi':'91.152.0.0','se':'78.64.0.0','pl':'83.0.0.0','nl':'145.97.0.0','fr':'90.0.0.0','it':'79.0.0.0','es':'88.0.0.0','tr':'78.160.0.0','us':'24.0.0.0','br':'177.0.0.0','in':'117.192.0.0','sg':'116.86.0.0','kr':'121.128.0.0','au':'1.120.0.0','za':'105.0.0.0','at':'80.108.0.0','cz':'90.176.0.0','ro':'86.120.0.0','gr':'79.128.0.0','ae':'94.200.0.0','il':'79.176.0.0','kz':'2.132.0.0','ru':'95.165.0.0'}
+          names=['www.instagram.com','i.instagram.com','graph.instagram.com','static.cdninstagram.com','scontent.cdninstagram.com','scontent-arn2-1.cdninstagram.com','scontent-hel3-1.cdninstagram.com','www.facebook.com','static.xx.fbcdn.net','scontent.xx.fbcdn.net','web.whatsapp.com','www.threads.com']
+          def q(n,s):
+              u=f'https://dns.google/resolve?name={n}&type=A&edns_client_subnet={s}/24'
+              try: return [a['data'] for a in json.load(urllib.request.urlopen(u,timeout=10)).get('Answer',[]) if a['type']==1]
+              except Exception as e: return [repr(e)[:40]]
+          ex=cf.ThreadPoolExecutor(16); out=[]
+          res={n:dict(zip(nets,ex.map(lambda s:q(n,s),nets.values()))) for n in names}
+          for n in names: out.append(n+' '+' '.join(f"{k}={','.join(v)}" for k,v in res[n].items()))
+          ips=sorted({i for n in names for v in res[n].values() for i in v if i[0].isdigit()})
+          import random; random.seed(1)
+          samp=[]
+          for n in names:
+              s=sorted({i for v in res[n].values() for i in v if i[0].isdigit()}); samp+=s[:2]+s[-1:]
+          samp=sorted(set(samp))
+          def c(a):
+              n,ip=a
+              p=subprocess.run(['curl','-s','-o','/dev/null','-m','10','-w','%{http_code}/%{size_download}/%{ssl_verify_result}','--resolve',f'{n}:443:{ip}',f'https://{n}/'],capture_output=True,text=True)
+              return f'{p.stdout}/{p.returncode}'
+          pairs=[(n,ip) for ip in samp for n in names]
+          r=dict(zip(pairs,ex.map(c,pairs)))
+          for ip in samp: out.append(ip+' '+' '.join(r[n,ip] for n in names))
+          t='\n'.join(out); print(t)
+          b={'name':'exp','head_sha':os.environ['GITHUB_SHA'],'status':'completed','conclusion':'neutral','output':{'title':'e','summary':'e','text':t[:65000]}}
+          subprocess.run(['gh','api','repos/er1ika/vpn/check-runs','--input','-'],input=json.dumps(b).encode())
+          P
+          python3 x.py
