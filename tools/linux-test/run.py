@@ -74,7 +74,7 @@ def build_network():
 
 def make_certificates(d, java):
     hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze")
-    names = ",".join(f"DNS:{h}.test" for h in hosts) + ",IP:203.0.113.53"
+    names = ",".join(f"DNS:{h}.test" for h in hosts) + ",DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
     sh(f"cd {d} && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lv-test "
        f"-addext 'subjectAltName={names}' -keyout server.key -out server.pem")
     keytool = Path(java).parent / "keytool"
@@ -446,6 +446,9 @@ def run_checks(args, certs):
             check(f"{host}.test повторно: способ запомнен",
                   lambda h=host: expect(curl(f"{h}.test", certs, 3), f"hello {h}.test"))
         site("dead", works=False, timeout=4)
+        for host in ("www.instagram.com", "scontent-arn2-1.cdninstagram.com"):
+            check(f"{host}: заблокированный адрес заменён",
+                  lambda h=host: expect(curl(h, certs), f"hello {h}"))
         check("заморозка после 16 КБ распознана", lambda: freeze(certs))
         check("закрытый порт сразу даёт отказ", refused)
         check("сервер говорит первым", banner)

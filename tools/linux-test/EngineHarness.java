@@ -1,3 +1,4 @@
+import io.github.er1ika.localvpn.engine.AddressFinder;
 import io.github.er1ika.localvpn.engine.Desync;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
@@ -177,7 +178,8 @@ public final class EngineHarness {
         Desync desync = args[1].equals("AUTO") ? null : Desync.valueOf(args[1]);
         EngineConfig config = new EngineConfig(desync, Boolean.parseBoolean(args[2]));
         String[] dns = java.util.Arrays.copyOfRange(args, 3, args.length);
-        VpnEngine engine = new VpnEngine(new LinuxTun(args[0]), config, new DohResolver(dns),
+        VpnEngine engine = new VpnEngine(new LinuxTun(args[0]), config,
+                new AddressFinder(new DohResolver(dns), new DohResolver(dns)),
                 new LinuxSocket(), new MemoryStore(), cause -> {
                     System.out.println("LOST " + cause);
                     if (cause != null) cause.printStackTrace(System.out);

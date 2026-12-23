@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import io.github.er1ika.localvpn.engine.AddressFinder;
 import io.github.er1ika.localvpn.engine.DnsResolver;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
@@ -138,11 +139,11 @@ public final class LocalVpnService extends VpnService {
 
     static DnsResolver resolver(Settings.Dns dns, ConnectivityManager connectivity,
             Supplier<Network> network) {
-        if (dns != Settings.Dns.SYSTEM) return new DohResolver(dns.urls);
-        return new PlainDnsResolver(() -> {
+        if (dns != Settings.Dns.SYSTEM) return new AddressFinder(new DohResolver(dns.urls));
+        return new AddressFinder(new PlainDnsResolver(() -> {
             LinkProperties link = connectivity.getLinkProperties(network.get());
             return link == null ? Collections.emptyList() : link.getDnsServers();
-        });
+        }));
     }
 
     private void onTunnelLost(Throwable cause) {
