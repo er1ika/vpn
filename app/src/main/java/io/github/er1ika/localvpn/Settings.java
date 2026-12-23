@@ -36,6 +36,10 @@ final class Settings {
         FAKE_LOCAL(Desync.FAKE_LOCAL),
         FAKE_FAR(Desync.FAKE_FAR),
         URGENT(Desync.URGENT),
+        URGENT_RECORD(Desync.URGENT_RECORD),
+        LATE_URGENT(Desync.LATE_URGENT),
+        URGENT_PIECES(Desync.URGENT_PIECES),
+        MIXED_DISORDER(Desync.MIXED_DISORDER),
         OFF(Desync.NONE);
 
         final Desync desync;

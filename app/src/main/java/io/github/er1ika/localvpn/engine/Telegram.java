@@ -141,29 +141,50 @@ final class Telegram {
     private static final byte[] REQ_PQ = {(byte) 0xf1, (byte) 0x8e, 0x7e, (byte) 0xbe};
     private static final byte[] RES_PQ = {0x63, 0x24, 0x16, 0x05};
     private static final int MESSAGE = 40;
+    private static final SecureRandom RANDOM = new SecureRandom();
     /** Начало ответа: длина, нулевой ключ, номер, длина, код и повторённое случайное число. */
     static final int REPLY = 1 + 20 + 4 + 16;
 
-    /** Начало нового соединения и запрос, на который датацентр отвечает без входа в аккаунт. */
+    /** Начало нового соединения и запросы, на которые датацентр отвечает без входа в аккаунт. */
+    static final class Quiz {
+        /** Заголовок и первый запрос. */
+        final byte[] start;
+        private final Cipher cipher;
+        private long id = System.currentTimeMillis() / 1000 << 32;
+
+        Quiz() {
+            byte[] header = new byte[HEADER];
+            do {
+                RANDOM.nextBytes(header);
+            } while (header[0] == ABRIDGED || header[0] == INTERMEDIATE || header[0] == PADDED
+                    || header[0] == 0x16 || (header[0] >= 'A' && header[0] <= 'Z')
+                    || Packets.readInt(header, 4) == 0); // похоже на другой протокол
+            Arrays.fill(header, TAG, DATACENTER, ABRIDGED);
+            cipher = decryptor(header, false); // в CTR шифрование и расшифровка — одно и то же
+            byte[] closed = cipher.update(header);
+            System.arraycopy(header, 0, closed, 0, TAG);
+            byte[] first = questions(1);
+            start = Arrays.copyOf(closed, HEADER + first.length);
+            System.arraycopy(first, 0, start, HEADER, first.length);
+        }
+
+        byte[] questions(int count) {
+            byte[] b = new byte[count * (1 + MESSAGE)];
+            RANDOM.nextBytes(b);
+            for (int m = 0; m < b.length; m += MESSAGE) {
+                b[m++] = MESSAGE / 4;
+                Arrays.fill(b, m, m + 20, (byte) 0);
+                for (int i = 0; i < 8; i++) b[m + 8 + i] = (byte) (id >> 8 * i);
+                id += 4;
+                b[m + 16] = MESSAGE - 20;
+                System.arraycopy(REQ_PQ, 0, b, m + 20, 4);
+            }
+            return cipher.update(b);
+        }
+    }
+
     static byte[] hello() {
-        SecureRandom random = new SecureRandom();
-        byte[] stream = new byte[HEADER + 1 + MESSAGE];
-        do {
-            random.nextBytes(stream);
-        } while (stream[0] == ABRIDGED || stream[0] == INTERMEDIATE || stream[0] == PADDED
-                || stream[0] == 0x16 || (stream[0] >= 'A' && stream[0] <= 'Z')
-                || Packets.readInt(stream, 4) == 0); // похоже на другой протокол
-        Arrays.fill(stream, TAG, DATACENTER, ABRIDGED);
-        int m = HEADER;
-        stream[m++] = MESSAGE / 4;
-        Arrays.fill(stream, m, m + 20, (byte) 0);
-        long id = System.currentTimeMillis() / 1000 << 32;
-        for (int i = 0; i < 8; i++) stream[m + 8 + i] = (byte) (id >> 8 * i);
-        stream[m + 16] = MESSAGE - 20;
-        System.arraycopy(REQ_PQ, 0, stream, m + 20, 4);
-        byte[] closed = decryptor(stream, false).update(stream); // в CTR это одно и то же действие
-        System.arraycopy(stream, 0, closed, 0, TAG);
-        return closed;
+        return new Quiz().start;
     }
 
     static boolean isReply(byte[] hello, byte[] reply) {

@@ -15,6 +15,22 @@ import java.util.concurrent.ThreadLocalRandom;
 abstract class TelegramLink implements Closeable {
     static final byte[] NOTHING = new byte[0];
 
+    /** Свой у каждого соединения; закрывается вместе с ним. */
+    final Selector selector;
+    /** Номер способа маскировки, с которым соединение открыто. */
+    int method;
+    /** Когда от сервера последний раз пришло хоть что-нибудь, в том числе служебное. */
+    long heardAt = VpnEngine.now();
+    /** Сервер отвечает на «пинг», поэтому его молчание значит обрыв. */
+    boolean answersPings;
+
+    TelegramLink(Selector selector) {
+        this.selector = selector;
+    }
+
+    /** Ставит в очередь «пинг»; false — этот путь их не поддерживает. */
+    abstract boolean ping();
+
     /** Ставит данные приложения в очередь. */
     abstract void queue(byte[] data, int off, int length);
 
@@ -41,6 +57,7 @@ abstract class TelegramLink implements Closeable {
         private final ByteBuffer buffer = ByteBuffer.allocate(32 * 1024);
 
         Direct(SocketChannel channel, Selector selector) throws IOException {
+            super(selector);
             this.channel = channel;
             key = channel.register(selector, 0);
         }
@@ -64,7 +81,13 @@ abstract class TelegramLink implements Closeable {
         byte[] receive() throws IOException {
             buffer.clear();
             int n = channel.read(buffer);
+            if (n > 0) heardAt = VpnEngine.now();
             return n < 0 ? null : java.util.Arrays.copyOf(buffer.array(), n);
+        }
+
+        @Override
+        boolean ping() {
+            return false;
         }
 
         @Override
@@ -80,6 +103,7 @@ abstract class TelegramLink implements Closeable {
         @Override
         public void close() {
             VpnEngine.closeQuietly(channel);
+            VpnEngine.closeQuietly(selector);
         }
     }
 
@@ -109,7 +133,8 @@ abstract class TelegramLink implements Closeable {
         private final ByteArrayOutputStream received = new ByteArrayOutputStream();
         private final ByteArrayOutputStream service = new ByteArrayOutputStream();
 
-        Web(Wire wire, int datacenter) {
+        Web(Wire wire, Selector selector, int datacenter) {
+            super(selector);
             this.wire = wire;
             this.datacenter = datacenter;
         }
@@ -177,6 +202,12 @@ abstract class TelegramLink implements Closeable {
         }
 
         @Override
+        boolean ping() {
+            frame(PING, NOTHING, 0);
+            return true;
+        }
+
+        @Override
         boolean flush() throws IOException {
             while (true) {
                 if (!sending.hasRemaining() && queue.size() > 0) {
@@ -195,6 +226,7 @@ abstract class TelegramLink implements Closeable {
                 int n = wire.read(0);
                 if (n == 0) return NOTHING;
                 if (n < 0) return null;
+                heardAt = VpnEngine.now();
                 parse(wire.plain);
             }
             if (received.size() == 0) return null;
@@ -228,6 +260,7 @@ abstract class TelegramLink implements Closeable {
                 left -= n;
                 if (left > 0) return;
                 if (opcode == PING) frame(PONG, service.toByteArray(), service.size());
+                if (opcode == PONG) answersPings = true;
                 if (opcode >= CLOSE) service.reset();
                 closed = opcode == CLOSE;
             }
@@ -246,6 +279,7 @@ abstract class TelegramLink implements Closeable {
         @Override
         public void close() {
             wire.close();
+            VpnEngine.closeQuietly(selector);
         }
     }
 }

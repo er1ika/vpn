@@ -30,15 +30,30 @@ public enum Desync {
     /** То же для сетей, где фильтр стоит дальше от телефона. */
     FAKE_FAR(8, "www.google.com"),
     /** Лишний «срочный» байт посреди имени: сервер его выбрасывает, а фильтр может не заметить. */
-    URGENT;
+    URGENT,
+    /** Срочный байт сразу после первого, а имя разрезано TLS-записями ближе к концу. */
+    URGENT_RECORD,
+    /** То же начало, но первый пакет со срочным байтом теряется по дороге и приходит последним. */
+    LATE_URGENT,
+    /** Срочный байт после первого, а имя разрезано на куски по два-три байта. */
+    URGENT_PIECES,
+    /** Имя мелкими кусками, из которых каждый второй теряется по дороге, как в {@link #DISORDER}. */
+    MIXED_DISORDER;
 
     /**
      * Порядок перебора в автоматическом режиме: от самого совместимого к самому агрессивному.
-     * Подделки стоят в конце: если сервер ближе, чем рассчитано, подделка до него дойдёт.
+     * {@link #LATE_URGENT} пользователи ByeDPI хвалят на T2 и Мегафоне, {@link #URGENT_RECORD} и
+     * {@link #URGENT_PIECES} — на Билайне и МТС. Подделки стоят дальше: если сервер ближе, чем
+     * рассчитано, подделка до него дойдёт. {@link #NONE} нужен там, где пропускают только понятное.
      */
     static final Desync[] AUTO_ORDER = {
-        SPLIT, TLS_RECORD, DISORDER, FAKE, FAKE_LOCAL, MULTI_DISORDER, FAKE_FAR, URGENT
+        SPLIT, TLS_RECORD, DISORDER, LATE_URGENT, FAKE, URGENT_RECORD, URGENT_PIECES, FAKE_LOCAL,
+        MIXED_DISORDER, MULTI_DISORDER, FAKE_FAR, URGENT, NONE
     };
+
+    /** Где резать имя, считая от его начала. Числа — из способов, проверенных пользователями ByeDPI. */
+    private static final int[] PIECES = {1, 3, 6, 9, 12, 15, 20, 30};
+    private static final int[] MIXED_PIECES = {1, 3, 6, 9, 12, 15, 20, 25, 30};
 
     /** Кусок данных и то, как его отправить. */
     static final class Step {
@@ -72,17 +87,24 @@ public enum Desync {
 
     /** Может ли этот способ испортить поток, если что-то пойдёт не так. */
     boolean risky() {
-        return fakeHost != null || this == URGENT;
+        return fakeHost != null || this == URGENT || this == URGENT_RECORD || this == LATE_URGENT
+                || this == URGENT_PIECES;
     }
 
     /** Как отправить поток b, в начале которого лежит разобранный ClientHello. */
     List<Step> plan(byte[] b, ClientHello hello) {
         if (this == NONE) return plan(b, 0, 0, null);
-        boolean records = this != SPLIT && this != URGENT;
-        byte[][] parts = ClientHello.split(b, b.length, hello.splitAt, records);
+        boolean records = this != SPLIT && this != URGENT && this != URGENT_PIECES
+                && this != MIXED_DISORDER;
+        int at = hello.splitAt;
+        if (this == URGENT_RECORD) at = Math.max(hello.nameAt + 1, hello.nameEnd - 5);
+        if (this == LATE_URGENT) {
+            at = Math.min(hello.nameAt + 25, ClientHello.recordLength(b, b.length) - 1);
+        }
+        byte[][] parts = ClientHello.split(b, b.length, at, records);
         byte[] all = Arrays.copyOf(parts[0], parts[0].length + parts[1].length);
         System.arraycopy(parts[1], 0, all, parts[0].length, parts[1].length);
-        return plan(all, hello.nameAt, hello.splitAt,
+        return plan(all, hello.nameAt, at,
                 fakeHost == null ? null : ClientHello.fake(fakeHost, all.length - 1));
     }
 
@@ -110,6 +132,21 @@ public enum Desync {
         } else if (this == URGENT) {
             steps.add(new Step(Arrays.copyOf(all, middle), 0, null, true));
             add(steps, all, middle, all.length, 0);
+        } else if (this == URGENT_RECORD || this == LATE_URGENT) {
+            steps.add(new Step(Arrays.copyOf(all, 1), this == LATE_URGENT ? 1 : 0, null, true));
+            add(steps, all, 1, all.length, 0);
+        } else if (this == URGENT_PIECES || this == MIXED_DISORDER) {
+            boolean mixed = this == MIXED_DISORDER;
+            steps.add(new Step(Arrays.copyOf(all, 1), mixed ? 1 : 0, null, !mixed));
+            int from = 1;
+            boolean lose = false;
+            for (int piece : mixed ? MIXED_PIECES : PIECES) {
+                int to = Math.min(nameAt + piece, all.length);
+                add(steps, all, from, to, lose ? 1 : 0);
+                lose = mixed && !lose;
+                from = to;
+            }
+            add(steps, all, from, all.length, 0);
         } else if (this == MULTI_DISORDER) {
             add(steps, all, 0, 1, 1);
             add(steps, all, 1, nameAt + 1, 0);

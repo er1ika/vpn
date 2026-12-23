@@ -145,6 +145,8 @@ def serve_websocket(handler):
             first, data = read_frame(handler.rfile)
             if first == 0x8A:
                 ponged = data == b"ping"
+            elif first == 0x89:
+                handler.wfile.write(frame(0x8A, data))
             elif first != 0x82:
                 raise ValueError("вид кадра")
             else:

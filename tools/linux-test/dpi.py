@@ -10,9 +10,14 @@ dead.test   — недоступен всегда;
 Telegram    — адреса датацентров закрыты, кроме двух; из входов закрыты два адреса, а на третьем
               соединения с telegram.org режутся, как у record.test.
 
+С аргументом «frozen» вместо этого все веб-входы замораживаются после 16 КБ, если видно имя
+telegram.org. По сигналу SIGUSR1 все открытые соединения с Telegram молча умирают, как после смены
+адреса у оператора.
+
 До серверов ещё несколько маршрутизаторов, поэтому пакеты с небольшим TTL видит только DPI.
 """
 import select
+import signal
 import socket
 import struct
 import sys
@@ -24,6 +29,10 @@ TELEGRAM = {
     "149.154.174.100": "record",
 }
 ALL_CLOSED = sys.argv[3:] == ["closed"]  # закрыты вообще все адреса Telegram и запасные домены
+if sys.argv[3:] == ["frozen"]:
+    TELEGRAM = {ip: "freeze" if ip.endswith((".220", ".99", ".100")) else "dead" for ip in (
+        *TELEGRAM, "149.154.167.99", "149.154.171.5", "149.154.175.100")}
+    TELEGRAM["149.154.175.100"] = "dead"  # это датацентр, а не вход
 ALLOWED = b"www.google.com"
 HOPS_BEHIND = 10
 FREEZE_AFTER = 16_000
@@ -72,6 +81,7 @@ class Flow:
 
 
 flows = {}
+seen, muted = set(), set()  # соединения с Telegram: все и умершие
 
 
 def smart_stream(flow, seq, payload):
@@ -100,6 +110,10 @@ def verdict(ip):
     mode = MODES.get(ip[19]) if ip[16] == 203 else TELEGRAM.get(socket.inet_ntoa(ip[16:20]))
     if ALL_CLOSED and ip[9] == 6 and (ip[16] in (149, 91) or ip[19] == 17):
         mode = "dead"
+    if ip[9] == 6 and ip[16] == 149:
+        seen.add(bytes(ip[12:24]))
+        if bytes(ip[12:24]) in muted:
+            return "drop"
     if not mode or ip[9] != 6:
         return "pass"
     if mode == "dead":
@@ -145,6 +159,7 @@ def verdict(ip):
 
 
 def main():
+    signal.signal(signal.SIGUSR1, lambda *_: muted.update(seen))
     inside, outside = (socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
                        for _ in range(2))
     inside.bind((sys.argv[1], 0x0800))

@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -390,6 +391,32 @@ def telegram_closed(ip):
     raise AssertionError(f"неожиданно открылось: {name}")
 
 
+def telegram_dies(dpi):
+    """Соединение молча умерло. Приложение должно узнать об этом быстро и подключиться заново."""
+    with mtproto.Client("149.154.167.51") as c:
+        c.ask((0, 0))
+        dpi.send_signal(signal.SIGUSR1)
+        time.sleep(0.5)
+        started = time.time()
+        try:
+            c.ask((0, 0))
+        except (EOFError, ConnectionError):
+            pass
+        else:
+            raise AssertionError("соединение не умерло")
+        noticed = time.time() - started
+    started = time.time()
+    telegram("149.154.167.51", "kws2.web.telegram.org", within=12)
+    return f"замечено за {noticed:.1f} с, новое открылось за {time.time() - started:.1f} с"
+
+
+def telegram_frozen():
+    """Веб-вход обрывается после 16 КБ: нужно не только ответить, но и найти путь без обрывов."""
+    telegram("149.154.167.51", "kws2.web.telegram.org")  # маленькие сообщения идут сразу
+    time.sleep(8)
+    telegram("149.154.167.51", "kws2.web.telegram.org", *[(1 << 20, 0)] * 2, within=3)
+
+
 def new_connections(seconds):
     """Считает соединения, которые телефон открывает в сеть, по адресам. Возвращает функцию."""
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
@@ -503,7 +530,12 @@ def main():
         spawn("lv-phone", sys.executable, str(HERE / "servers.py"), certs, "direct")
         dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c")
         enter_namespace("/run/netns/lv-app")
-        run_checks(args, certs)
+        run_checks(args, certs, dpi)
+        dpi.kill()
+        dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "frozen")
+        print("Веб-вход Telegram обрывается после 16 КБ")
+        with Engine(args, certs, "AUTO"):
+            check("найден путь без обрывов", telegram_frozen)
         dpi.kill()
         spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "closed")
         print("Telegram закрыт полностью")
@@ -517,7 +549,7 @@ def main():
     sys.exit(bool(failures))
 
 
-def run_checks(args, certs):
+def run_checks(args, certs, dpi):
     def site(host, works=True, timeout=25):
         name = f"{host}.test {'открывается' if works else 'заблокирован'}"
 
@@ -556,6 +588,20 @@ def run_checks(args, certs):
               lambda: expect(curl_large("smart.test", certs), 300000))
     with Engine(args, certs, "URGENT"):
         site("record")
+    with Engine(args, certs, "URGENT_RECORD"):
+        site("plain")
+        site("strong")
+    with Engine(args, certs, "LATE_URGENT"):
+        site("plain")
+        site("strong")
+        check("загрузка после опоздания",
+              lambda: expect(curl_large("strong.test", certs), 300000))
+    with Engine(args, certs, "URGENT_PIECES"):
+        site("plain")
+        site("basic")
+    with Engine(args, certs, "MIXED_DISORDER"):
+        site("plain")
+        site("strong")
     check("проверка сайтов кнопкой", lambda: probe(args, certs))
 
     print("Автоматический режим")
@@ -571,6 +617,7 @@ def run_checks(args, certs):
             check(f"{host}: заблокированный адрес заменён",
                   lambda h=host: expect(curl(h, certs), f"hello {h}"))
         telegram_checks(certs)
+        check("соединение с Telegram умерло молча", lambda: telegram_dies(dpi))
         check("заморозка после 16 КБ распознана", lambda: freeze(certs))
         check("закрытый порт сразу даёт отказ", refused)
         check("сервер говорит первым", banner)

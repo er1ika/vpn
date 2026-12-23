@@ -49,18 +49,12 @@ final class HelloSender {
             unfinished = null;
         }
         for (Desync.Step step; (step = steps.poll()) != null; ) {
-            if (step.urgent && control != null) {
-                byte[] data = java.util.Arrays.copyOf(step.data, step.data.length + 1);
-                data[step.data.length] = 'a';
-                control.sendUrgent(channel, data);
-            } else if (step.ttl != 0 && changeTtl(step.ttl)) {
-                unfinished = step;
-                if (step.fake != null) sendFake(step.fake);
-                else write(step.data);
-                return true;
-            } else {
-                write(step.data);
-            }
+            boolean lost = step.ttl != 0 && changeTtl(step.ttl);
+            if (lost) unfinished = step;
+            if (lost && step.fake != null) sendFake(step.fake);
+            else if (step.urgent && control != null) sendUrgent(step.data);
+            else write(step.data);
+            if (lost) return true;
         }
         return false;
     }
@@ -80,6 +74,12 @@ final class HelloSender {
         if (channel.write(ByteBuffer.wrap(data)) != data.length) {
             throw new IOException("ClientHello не поместился в буфер");
         }
+    }
+
+    private void sendUrgent(byte[] data) throws IOException {
+        byte[] extended = java.util.Arrays.copyOf(data, data.length + 1);
+        extended[data.length] = 'a';
+        control.sendUrgent(channel, extended);
     }
 
     private void sendFake(byte[] fake) throws IOException {

@@ -54,7 +54,8 @@ public final class TelegramProbe {
     private static Way way(TelegramBridge.Route route) {
         if (route == null) return Way.CLOSED;
         switch (route.kind) {
-            case WEB: return Way.WEB;
+            case WEB:
+            case WEB_FRONT: return Way.WEB;
             case DIRECT: return Way.DIRECT;
             default: return Way.SPARE;
         }
@@ -71,7 +72,7 @@ public final class TelegramProbe {
             bridge.plan(dc, 0, routes, new ArrayList<>());
             for (TelegramBridge.Route route : routes) {
                 long started = VpnEngine.now();
-                lines.add("DC" + dc + " " + route + ": " + (bridge.probe(route) ? "отвечает" : "молчит")
+                lines.add("DC" + dc + " " + route + ": " + bridge.describe(route)
                         + ", мс: " + (VpnEngine.now() - started));
             }
             bridge.close();

@@ -16,13 +16,16 @@ final class ClientHello {
     final String host;
     /** Позиция имени от начала TLS-записи. */
     final int nameAt;
+    /** Позиция сразу после имени. */
+    final int nameEnd;
     /** Позиция середины имени. */
     final int splitAt;
 
-    private ClientHello(String host, int nameAt, int splitAt) {
+    private ClientHello(String host, int nameAt, int nameEnd) {
         this.host = host;
         this.nameAt = nameAt;
-        this.splitAt = splitAt;
+        this.nameEnd = nameEnd;
+        splitAt = nameAt + (nameEnd - nameAt) / 2;
     }
 
     /** Может ли поток, начинающийся с этих байтов, оказаться рукопожатием TLS. */
@@ -58,7 +61,7 @@ final class ClientHello {
                     if (b[p + 2] != 0 || nameLength < 2 || name + nameLength > end) return null;
                     String host = new String(b, name, nameLength, StandardCharsets.US_ASCII);
                     return new ClientHello(host.toLowerCase(java.util.Locale.ROOT),
-                            name, name + nameLength / 2);
+                            name, name + nameLength);
                 }
                 p += size;
             }

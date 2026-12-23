@@ -182,7 +182,8 @@ public final class CheckActivity extends Activity {
             } else {
                 String name = getResources().getStringArray(
                         R.array.mode_names)[Settings.Mode.of(method).ordinal()];
-                show(service, getString(R.string.check_ok, name), R.color.accent);
+                show(service, method == Desync.NONE ? getString(R.string.check_plain)
+                        : getString(R.string.check_ok, name), R.color.accent);
                 remember(service, method);
             }
         });

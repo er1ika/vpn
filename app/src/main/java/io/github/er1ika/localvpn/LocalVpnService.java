@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.VpnService;
@@ -20,11 +21,16 @@ import io.github.er1ika.localvpn.engine.AddressFinder;
 import io.github.er1ika.localvpn.engine.DnsResolver;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
+import io.github.er1ika.localvpn.engine.FallbackResolver;
 import io.github.er1ika.localvpn.engine.PlainDnsResolver;
 import io.github.er1ika.localvpn.engine.Route;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** Держит VPN включённым. Всё, что видит экран приложения, лежит в статических полях. */
@@ -45,6 +51,11 @@ public final class LocalVpnService extends VpnService {
     private volatile Network network;
     /** Сеть появилась, но её адреса ещё не известны. Используется только в потоке обратных вызовов. */
     private boolean networkChanged;
+    /**
+     * Адреса IPv4 в этой сети. Мобильный оператор может сменить адрес, не меняя сеть, и старые
+     * соединения тогда мертвы. Временные адреса IPv6 меняются постоянно, на них не смотрим.
+     */
+    private Set<InetAddress> addresses = Collections.emptySet();
 
     /** Включает VPN, а если он уже включён — применяет новые настройки. */
     static void start(Context context) {
@@ -68,7 +79,13 @@ public final class LocalVpnService extends VpnService {
             /** Система вызывает его сразу после onAvailable: теперь сеть можно узнать. */
             @Override
             public void onLinkPropertiesChanged(Network changed, LinkProperties link) {
-                if (!networkChanged) return;
+                Set<InetAddress> now = new HashSet<>();
+                for (LinkAddress a : link.getLinkAddresses()) {
+                    if (a.getAddress() instanceof Inet4Address) now.add(a.getAddress());
+                }
+                boolean moved = !now.containsAll(addresses);
+                addresses = now;
+                if (!networkChanged && !moved) return;
                 networkChanged = false;
                 boolean first = network == null;
                 network = changed;
@@ -140,11 +157,15 @@ public final class LocalVpnService extends VpnService {
 
     static DnsResolver resolver(Settings.Dns dns, ConnectivityManager connectivity,
             Supplier<Network> network) {
-        if (dns != Settings.Dns.SYSTEM) return new AddressFinder(new DohResolver(dns.urls));
-        return new AddressFinder(new PlainDnsResolver(() -> {
+        DnsResolver system = new PlainDnsResolver(() -> {
             LinkProperties link = connectivity.getLinkProperties(network.get());
             return link == null ? Collections.emptyList() : link.getDnsServers();
-        }));
+        });
+        if (dns == Settings.Dns.SYSTEM) return new AddressFinder(system);
+        DnsResolver encrypted = new DohResolver(dns.urls);
+        // Если сервер выбран вручную, провайдеру вопросы не отдаём.
+        return new AddressFinder(dns == Settings.Dns.AUTO
+                ? new FallbackResolver(encrypted, system) : encrypted);
     }
 
     private void onTunnelLost(Throwable cause) {
