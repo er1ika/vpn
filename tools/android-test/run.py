@@ -106,7 +106,14 @@ def telegram_answers():
 def block(addresses):
     """Закрывает адреса, как это делают провайдеры. Туннель не трогает."""
     for ip in addresses:
-        shell(f"iptables -I OUTPUT ! -o tun+ -d {ip} -j DROP")
+        shell(f"iptables -w -I OUTPUT ! -o tun+ -d {ip} -j DROP")
+
+
+def watched_connections():
+    """Соединения с веб-входом Telegram, у которых ядро ведёт таймер keepalive."""
+    lines = shell("cat /proc/net/tcp /proc/net/tcp6").splitlines()
+    return [f for f in map(str.split, lines)
+            if len(f) > 5 and f[2].endswith("9A95:01BB") and f[5].startswith("02")]
 
 
 def check_spare():
@@ -142,15 +149,15 @@ def https_broken():
 def https_with_loss(ttl):
     """HTTPS в сети, где пакеты с таким TTL теряются по дороге. Сама сеть эмулятора TTL не смотрит."""
     rule = f"OUTPUT -p tcp --dport 443 -m ttl --ttl-eq {ttl} -j DROP"
-    shell(f"iptables -I {rule}")
+    shell(f"iptables -w -I {rule}")
     try:
         works = not https_broken()
-        packets = shell("iptables -nvL OUTPUT | grep -i ttl")
+        packets = shell("iptables -w -nvL OUTPUT | grep -i ttl")
         if packets.split()[0] == "0":
             raise AssertionError(f"пакетов с TTL {ttl} не было")
         return works
     finally:
-        shell(f"iptables -D {rule}")
+        shell(f"iptables -w -D {rule}")
 
 
 def check_fake():
@@ -238,6 +245,8 @@ def main():
     block(DATACENTERS)
     answers = telegram_answers()
     print(f"::notice title=Telegram через VPN::{last['telegram']}".replace("\n", "%0A"))
+    if answers and not watched_connections():  # соединение, открытое про запас, живёт 45 секунд
+        raise AssertionError("ядро не следит за соединениями с Telegram")
     if answers != len(DATACENTERS):
         raise AssertionError("Telegram через VPN при закрытых датацентрах")
     check_spare()

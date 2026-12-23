@@ -16,13 +16,7 @@ final class TelegramTunnel {
     private static final long SILENCE_MS = 5_000;
     /** Столько ждём первого ответа, пока запрос ещё можно повторить другим соединением. */
     private static final long FIRST_ANSWER_MS = 6_000;
-    /** Без движения Cloudflare закрывает соединение примерно через 92 секунды. */
-    private static final long IDLE_PING_MS = 45_000;
-    /** Приложение ждёт ответа: проверяем, жив ли сервер. */
-    private static final long WAITING_PING_MS = 3_000;
-    private static final long PONG_MS = 8_000;
-    /** То же, когда перед «пингом» в очереди стоит отправляемый файл. */
-    private static final long SLOW_PONG_MS = 30_000;
+    /** Кроме больших запросов: их сервер мог ещё не получить целиком. */
     private static final int LARGE_UPLOAD = 32 * 1024;
     private static final int ATTEMPTS = 4;
     private static final int PROVED_BYTES = 64 * 1024;
@@ -107,15 +101,10 @@ final class TelegramTunnel {
         SelectionKey key = app.register(selector, 0);
         byte[] start = replay.toByteArray();
         link.queue(start, 0, start.length);
-        boolean pings = link.ping();
         ByteBuffer toApp = ByteBuffer.allocate(0);
         long received = 0;
         long started = VpnEngine.now();
         long lastData = started;
-        long pingedAt = started;
-        /** Отправлено с тех пор, как от сервера в последний раз что-то пришло. */
-        long unanswered = start.length;
-        long unansweredSince = started;
         while (true) {
             link.flush();
             if (toApp.hasRemaining()) app.write(toApp);
@@ -132,7 +121,6 @@ final class TelegramTunnel {
                     }
                     received += data.length;
                     lastData = VpnEngine.now();
-                    unanswered = 0;
                     toApp = ByteBuffer.wrap(data);
                     continue;
                 }
@@ -147,33 +135,10 @@ final class TelegramTunnel {
                     return true;
                 }
             }
-            if (waitsForServer && pings) {
-                long now = VpnEngine.now();
-                long next;
-                if (received == 0 && replay != null && link.heardAt < started) {
-                    next = started + FIRST_ANSWER_MS;
-                    if (now >= next) return false; // молчит даже на «пинг»
-                } else if (link.heardAt < pingedAt) {
-                    next = pingedAt + (unanswered > LARGE_UPLOAD ? SLOW_PONG_MS : PONG_MS);
-                    if (now >= next && link.answersPings) {
-                        // Соединение умерло молча. Закрываем, чтобы приложение не ждало зря.
-                        bridge.failed(route, 1);
-                        return true;
-                    }
-                    if (now >= next) next = now + IDLE_PING_MS;
-                } else {
-                    next = link.heardAt + IDLE_PING_MS;
-                    if (unanswered > 0) {
-                        next = Math.min(next,
-                                Math.max(unansweredSince, pingedAt) + WAITING_PING_MS);
-                    }
-                    if (now >= next) {
-                        link.ping();
-                        pingedAt = now;
-                        continue;
-                    }
-                }
-                wait = wait == 0 ? next - now : Math.min(wait, next - now);
+            if (received == 0 && replay != null && replay.size() <= LARGE_UPLOAD) {
+                long left = started + FIRST_ANSWER_MS - VpnEngine.now();
+                if (left <= 0) return false;
+                wait = wait == 0 ? left : Math.min(wait, left);
             }
             key.interestOps((sent ? SelectionKey.OP_READ : 0)
                     | (toApp.hasRemaining() ? SelectionKey.OP_WRITE : 0));
@@ -181,16 +146,8 @@ final class TelegramTunnel {
                     | (waitsForServer ? SelectionKey.OP_READ : 0));
             selector.selectedKeys().clear();
             selector.select(wait);
-            if (!waitsForServer) { // медлит приложение, а не сервер
-                lastData = VpnEngine.now();
-                link.heardAt = lastData;
-            }
-            int read = sent ? readApp(link) : 0;
-            if (read > 0) {
-                if (unanswered == 0) unansweredSince = VpnEngine.now();
-                unanswered += read;
-            }
-            if (read < 0) {
+            if (!waitsForServer) lastData = VpnEngine.now(); // медлит приложение, а не сервер
+            if (sent && readApp(link) < 0) {
                 if (received == 0 && VpnEngine.now() - started > SILENCE_MS) bridge.failed(route, 1);
                 return true;
             }

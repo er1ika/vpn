@@ -413,7 +413,7 @@ def telegram_dies(dpi):
 def telegram_frozen():
     """Веб-вход обрывается после 16 КБ: нужно не только ответить, но и найти путь без обрывов."""
     telegram("149.154.167.51", "kws2.web.telegram.org")  # маленькие сообщения идут сразу
-    time.sleep(8)
+    time.sleep(6)
     telegram("149.154.167.51", "kws2.web.telegram.org", *[(1 << 20, 0)] * 2, within=3)
 
 

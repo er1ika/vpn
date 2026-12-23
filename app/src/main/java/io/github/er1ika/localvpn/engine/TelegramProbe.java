@@ -15,7 +15,7 @@ public final class TelegramProbe {
 
     /** Начинаем со второго: узнанное о нём ускоряет проверку остальных. */
     private static final int[] DATACENTERS = {2, 1, 3, 4, 5, Telegram.MEDIA_DATACENTER};
-    private static final int PARALLEL = 2;
+    private static final int PARALLEL = 3;
 
     private TelegramProbe() {}
 
@@ -61,6 +61,14 @@ public final class TelegramProbe {
         }
     }
 
+    private static String describe(TelegramBridge.Quality quality) {
+        switch (quality) {
+            case GOOD: return "отвечает";
+            case WEAK: return "обрывается";
+            default: return "молчит";
+        }
+    }
+
     /** Отчёт обо всех путях по отдельности, для разработки. */
     public static List<String> report(EngineConfig config, DnsResolver resolver,
             StrategyStore store) {
@@ -72,7 +80,7 @@ public final class TelegramProbe {
             bridge.plan(dc, 0, routes, new ArrayList<>());
             for (TelegramBridge.Route route : routes) {
                 long started = VpnEngine.now();
-                lines.add("DC" + dc + " " + route + ": " + bridge.describe(route)
+                lines.add("DC" + dc + " " + route + ": " + describe(bridge.probe(route, r -> {}))
                         + ", мс: " + (VpnEngine.now() - started));
             }
             bridge.close();

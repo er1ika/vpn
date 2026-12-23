@@ -13,12 +13,18 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.StandardSocketOptions;
 import java.nio.channels.SocketChannel;
 
 final class AndroidSocket implements SocketControl {
     private interface Action {
         void run(FileDescriptor descriptor) throws ErrnoException, IOException;
     }
+
+    // Постоянные числа ядра Linux: в OsConstants их нет.
+    private static final int TCP_KEEPIDLE = 4;
+    private static final int TCP_KEEPINTVL = 5;
+    private static final int TCP_USER_TIMEOUT = 18;
 
     private final File temporaryDirectory;
 
@@ -38,6 +44,17 @@ final class AndroidSocket implements SocketControl {
             int sent = Os.sendto(descriptor, data, 0, data.length, OsConstants.MSG_OOB,
                     (InetAddress) null, 0);
             if (sent != data.length) throw new IOException("срочный байт не отправлен");
+        });
+    }
+
+    @Override
+    public void detectLoss(SocketChannel channel, int idleSeconds, int timeoutMs)
+            throws IOException {
+        channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+        withDescriptor(channel, descriptor -> {
+            Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, TCP_KEEPIDLE, idleSeconds);
+            Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, TCP_KEEPINTVL, 5);
+            Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, TCP_USER_TIMEOUT, timeoutMs);
         });
     }
 
