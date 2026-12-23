@@ -93,7 +93,13 @@ public enum Desync {
 
     /** Как отправить поток b, в начале которого лежит разобранный ClientHello. */
     List<Step> plan(byte[] b, ClientHello hello) {
-        if (this == NONE) return plan(b, 0, 0, null);
+        return plan(b, hello, 0);
+    }
+
+    /** То же, но с измеренным TTL для подделки; 0 — неизвестен. */
+    List<Step> plan(byte[] b, ClientHello hello, int measuredTtl) {
+        if (this == NONE) return plan(b, 0, 0, null, 0);
+        int ttl = measuredTtl == 0 || this == FAKE_FAR ? fakeTtl : measuredTtl;
         boolean records = this != SPLIT && this != URGENT && this != URGENT_PIECES
                 && this != MIXED_DISORDER;
         int at = hello.splitAt;
@@ -105,7 +111,7 @@ public enum Desync {
         byte[] all = Arrays.copyOf(parts[0], parts[0].length + parts[1].length);
         System.arraycopy(parts[1], 0, all, parts[0].length, parts[1].length);
         return plan(all, hello.nameAt, at,
-                fakeHost == null ? null : ClientHello.fake(fakeHost, all.length - 1));
+                fakeHost == null ? null : ClientHello.fake(fakeHost, all.length - 1), ttl);
     }
 
     /** То же для запроса HTTP. Записей TLS в нём нет, поэтому TLS_RECORD не отличается от SPLIT. */
@@ -118,10 +124,10 @@ public enum Desync {
                     .getBytes(StandardCharsets.US_ASCII);
             System.arraycopy(start, 0, fake, 0, Math.min(start.length, fake.length));
         }
-        return plan(request, nameAt, splitAt, fake);
+        return plan(request, nameAt, splitAt, fake, fakeTtl);
     }
 
-    private List<Step> plan(byte[] all, int nameAt, int middle, byte[] fake) {
+    private List<Step> plan(byte[] all, int nameAt, int middle, byte[] fake, int fakeTtl) {
         List<Step> steps = new ArrayList<>();
         if (this == NONE) {
             add(steps, all, 0, all.length, 0);

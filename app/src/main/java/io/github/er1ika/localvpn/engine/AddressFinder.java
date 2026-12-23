@@ -7,6 +7,7 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,18 +23,28 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Подменяет заблокированные адреса серверов Meta (Instagram, Facebook, WhatsApp) рабочими.
+ * Подменяет заблокированные адреса серверов Meta (Instagram, Facebook, WhatsApp) и YouTube рабочими.
  *
  * <p>Провайдеры закрывают часть этих адресов целиком, и маскировка имени тут бессильна. Но серверы
- * Meta стоят по всему миру и взаимозаменяемы, а DNS выдаёт ближайший. Если он не отвечает, узнаём
- * адреса, которые DNS выдал бы в других странах, и берём тот, что ответил первым. Это по-прежнему
- * серверы самой Meta: посредника нет, а подлинность, как обычно, проверяет приложение по сертификату.
+ * этих компаний стоят по всему миру и взаимозаменяемы, а DNS выдаёт ближайшие. Неотвечающие из ответа
+ * убираем, а если не ответил ни один, узнаём адреса, которые DNS выдал бы в других странах, и берём
+ * самый быстрый. Это по-прежнему серверы самой компании: посредника нет, а подлинность, как обычно,
+ * проверяет приложение по сертификату.
+ *
+ * <p>Видеосерверы YouTube (googlevideo.com) не взаимозаменяемы, ими занимается {@link AddressMemory}.
  */
 public final class AddressFinder implements DnsResolver {
     private static final String[] DOMAINS = {
         "instagram.com", "cdninstagram.com", "threads.com", "threads.net", "facebook.com",
         "facebook.net", "fbcdn.net", "fbsbx.com", "whatsapp.com", "whatsapp.net",
     };
+    /** Всё это отдаёт любой из общих серверов Google. */
+    private static final String[] YOUTUBE_DOMAINS = {
+        "youtube.com", "ytimg.com", "ggpht.com", "youtu.be", "youtube-nocookie.com",
+        "youtubekids.com", "youtubei.googleapis.com", "youtube.googleapis.com",
+        "jnn-pa.googleapis.com", "yt3.googleusercontent.com",
+    };
+    private static final String YOUTUBE = "www.youtube.com";
     private static final String INSTAGRAM = "scontent.cdninstagram.com";
     private static final String FACEBOOK_MEDIA = "scontent.xx.fbcdn.net";
     /** Эти имена обслуживают те же серверы, что и {@link #INSTAGRAM}. */
@@ -54,12 +65,18 @@ public final class AddressFinder implements DnsResolver {
             "57.144.62.192", "157.240.0.63", "157.240.30.63", "31.13.84.52", "185.60.218.52"});
         KNOWN.put(FACEBOOK_MEDIA, new String[] {"57.144.244.128", "57.144.112.128",
             "57.144.254.128", "57.144.62.128", "157.240.0.6", "157.240.30.27", "185.60.218.24"});
+        KNOWN.put(YOUTUBE, new String[] {"142.251.154.13", "142.251.147.6", "142.251.156.119",
+            "142.251.150.4", "142.251.152.13", "142.251.145.6", "142.251.151.119", "172.217.113.4",
+            "172.217.116.4", "172.217.119.4", "192.178.40.6", "192.178.41.6"});
     }
 
     private static final int CONNECT_TIMEOUT_MS = 1_500;
     private static final long SEARCH_TIMEOUT_MS = 4_000;
     private static final long REMEMBER_MS = 5 * 60_000;
     private static final long REMEMBER_FAILURE_MS = 60_000;
+    private static final long AVOID_MS = 10 * 60_000;
+    /** Сколько после первого ответившего адреса ждать остальные. */
+    private static final long GRACE_MS = 80;
     private static final int ANSWER_TTL_SECONDS = 300;
 
     /** Результат проверки и время, до которого ему можно верить. */
@@ -106,24 +123,41 @@ public final class AddressFinder implements DnsResolver {
     }
 
     @Override
+    public void avoid(int ip) {
+        byte[] address = Packets.intToBytes(ip);
+        reachable.put(Arrays.toString(address), new Checked<>(false, AVOID_MS));
+        found.values().removeIf(c -> Arrays.equals(c.value, address));
+        resolver.avoid(ip);
+    }
+
+    @Override
     public byte[] resolve(byte[] query) throws IOException {
         String host = DnsMessage.addressQuestion(query);
         if (host == null || !covers(host)) return resolver.resolve(query);
         String source = sourceFor(host);
         Checked<byte[]> known = found.get(source);
         if (known != null && known.fresh() && known.value.length > 0) {
-            return DnsMessage.answer(query, known.value, ANSWER_TTL_SECONDS);
+            return answer(query, Collections.singletonList(known.value));
         }
         byte[] response = resolver.resolve(query);
         List<byte[]> addresses = DnsMessage.addresses(response);
-        if (addresses.isEmpty() || firstReachable(addresses) != null) return response;
+        if (addresses.isEmpty()) return response;
+        List<byte[]> live = reachable(addresses);
+        if (!live.isEmpty()) return answer(query, live);
         byte[] other = findOther(source);
-        return other.length == 0 ? response
-                : DnsMessage.answer(query, other, ANSWER_TTL_SECONDS);
+        return other.length == 0 ? response : answer(query, Collections.singletonList(other));
+    }
+
+    private static byte[] answer(byte[] query, List<byte[]> addresses) {
+        return DnsMessage.answer(query, addresses, ANSWER_TTL_SECONDS);
     }
 
     static boolean covers(String host) {
-        for (String domain : DOMAINS) {
+        return belongs(host, DOMAINS) || belongs(host, YOUTUBE_DOMAINS);
+    }
+
+    private static boolean belongs(String host, String[] domains) {
+        for (String domain : domains) {
             if (host.equals(domain) || host.endsWith("." + domain)) return true;
         }
         return false;
@@ -134,6 +168,7 @@ public final class AddressFinder implements DnsResolver {
      * отвечает на них одинаково из любой страны, поэтому спрашиваем про общее имя тех же серверов.
      */
     static String sourceFor(String host) {
+        if (belongs(host, YOUTUBE_DOMAINS)) return YOUTUBE;
         if (host.endsWith(".cdninstagram.com") || INSTAGRAM_HOSTS.contains(host)) return INSTAGRAM;
         return host.endsWith(".fbcdn.net") ? FACEBOOK_MEDIA : host;
     }
@@ -142,12 +177,12 @@ public final class AddressFinder implements DnsResolver {
     private synchronized byte[] findOther(String source) {
         Checked<byte[]> known = found.get(source);
         if (known != null && known.fresh()) return known.value;
-        byte[] address = firstReachable(worldwide(source));
-        if (address == null && KNOWN.containsKey(source)) {
-            List<byte[]> spare = new ArrayList<>();
-            for (String ip : KNOWN.get(source)) spare.add(ipBytes(ip));
-            address = firstReachable(spare);
-        }
+        List<byte[]> spare = new ArrayList<>();
+        for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
+        // Серверы YouTube известны заранее, и спрашивать о них весь мир обычно незачем.
+        boolean spareFirst = source.equals(YOUTUBE);
+        byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
+        if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
         boolean success = address != null;
         found.put(source, new Checked<>(success ? address : new byte[0],
                 success ? REMEMBER_MS : REMEMBER_FAILURE_MS));
@@ -172,13 +207,21 @@ public final class AddressFinder implements DnsResolver {
         return result;
     }
 
-    /** Подключается ко всем сразу и возвращает самый быстрый адрес; null — не ответил никто. */
-    private byte[] firstReachable(Collection<byte[]> addresses) {
+    private static byte[] first(List<byte[]> addresses) {
+        return addresses.isEmpty() ? null : addresses.get(0);
+    }
+
+    /**
+     * Подключается ко всем сразу и возвращает ответившие, начиная с самого быстрого. Отстающих почти
+     * не ждёт, но их результат пригодится в следующий раз.
+     */
+    private List<byte[]> reachable(Collection<byte[]> addresses) {
+        List<byte[]> live = new ArrayList<>();
         List<byte[]> unknown = new ArrayList<>();
         for (byte[] address : addresses) {
             Checked<Boolean> c = reachable.get(Arrays.toString(address));
             if (c == null || !c.fresh()) unknown.add(address);
-            else if (c.value) return address;
+            else if (c.value) live.add(address);
         }
         CompletionService<byte[]> attempts = new ExecutorCompletionService<>(workers);
         for (byte[] address : unknown) {
@@ -195,12 +238,14 @@ public final class AddressFinder implements DnsResolver {
                 return address;
             });
         }
-        long deadline = VpnEngine.now() + CONNECT_TIMEOUT_MS + 500;
+        long deadline = VpnEngine.now() + (live.isEmpty() ? CONNECT_TIMEOUT_MS + 500 : 0);
         for (int i = 0; i < unknown.size(); i++) {
             byte[] address = next(attempts, deadline);
-            if (address != null) return address;
+            if (address == null) continue;
+            if (live.isEmpty()) deadline = Math.min(deadline, VpnEngine.now() + GRACE_MS);
+            live.add(address);
         }
-        return null;
+        return live;
     }
 
     /** Следующий готовый результат; null — попытка не удалась или время вышло. */

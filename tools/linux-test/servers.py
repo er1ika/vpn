@@ -26,7 +26,12 @@ NAMES = {
     "scontent-arn2-1.cdninstagram.com": "203.0.113.14",
     "scontent.cdninstagram.com": "203.0.113.14",
     "t.me": "149.154.167.99",
+    "again.test": "203.0.113.18",
+    "www.youtube.com": "203.0.113.10",
+    "rr1---sn-closed.googlevideo.com": "203.0.113.19",
+    "rr2---sn-open.googlevideo.com": "203.0.113.20",
 }
+IMAGES = ("203.0.113.14", "203.0.113.10", "203.0.113.14")  # у i.ytimg.com жив один адрес из трёх
 SPARE = "203.0.113.17"  # чужие домены за Cloudflare
 ENTRANCES = ("149.154.167.220", "149.154.167.99", "149.154.174.100", "149.154.170.100", SPARE)
 dns_hits = {}
@@ -86,12 +91,15 @@ def dns_answer(query):
     name = ".".join(labels).lower()
     dns_hits[name] = dns_hits.get(name, 0) + 1
     ip = SPARE if name.startswith("kws") else NAMES.get(name)
+    ips = IMAGES if name == "i.ytimg.com" else (ip,)
+    ip = ips[0]
     if query[11] and name == "scontent.cdninstagram.com":  # вопрос от имени другой сети
-        ip = "203.0.113.10" if query[-3:] == b"\x5a\xb0\x00" else "203.0.113.14"
+        ips = ("203.0.113.10" if query[-3:] == b"\x5a\xb0\x00" else "203.0.113.14",)
     header = query[:2] + (b"\x81\x80" if ip else b"\x81\x83")
-    header += struct.pack(">HHHH", 1, 1 if ip else 0, 0, 0)
-    record = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 300, 4) + socket.inet_aton(ip) if ip else b""
-    return header + query[12:end] + record
+    header += struct.pack(">HHHH", 1, len(ips) if ip else 0, 0, 0)
+    records = b"".join(b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 300, 4) + socket.inet_aton(i)
+                       for i in ips) if ip else b""
+    return header + query[12:end] + records
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -106,6 +114,8 @@ def https(ip, certs):
     server = Server((ip, 443), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certs + "/server.pem", certs + "/server.key")
+    if ip == NAMES["again.test"]:
+        context.set_ecdh_curve("secp521r1")  # такого ключа клиент сразу не пришлёт
     # Рукопожатие — в потоке соединения, чтобы зависший клиент не мешал остальным.
     server.socket = context.wrap_socket(server.socket, server_side=True,
                                         do_handshake_on_connect=False)

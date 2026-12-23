@@ -79,7 +79,7 @@ def build_network():
     sh("ip -n lv-srv addr add 10.9.1.2/24 dev lv-d")
     sh("ip -n lv-srv neigh add 10.9.1.1 lladdr 02:00:00:00:00:0c dev lv-d")
     sh("ip -n lv-srv route add 10.9.0.0/24 via 10.9.1.1")
-    for last in (10, 11, 12, 13, 14, 15, 16, 17, 53):
+    for last in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 53):
         sh(f"ip -n lv-srv addr add 203.0.113.{last}/32 dev lo")
     for ip in (*mtproto.DATACENTERS, "149.154.167.220", "149.154.167.99", "149.154.174.100",
                "149.154.170.100"):
@@ -89,13 +89,13 @@ def build_network():
 
 
 def make_certificates(d, java):
-    hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze")
+    hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze", "again")
     source = (HERE.parents[1] / "app/src/main/java/io/github/er1ika/localvpn/engine/TelegramBridge.java"
               ).read_text().split("SPARE_DOMAINS = {")[1].split("}")[0]
     spare = ["".join(chr((ord(c) - 97 - len(name)) % 26 + 97) for c in name) + ".co.uk"
              for name in re.findall('"(\\w+)"', source)]
     names = ",".join(f"DNS:{h}.test" for h in hosts) + "".join(f",DNS:*.{d}" for d in spare)
-    names += ",DNS:t.me,DNS:*.web.telegram.org,DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
+    names += ",DNS:t.me,DNS:*.web.telegram.org,DNS:www.youtube.com,DNS:i.ytimg.com,DNS:*.googlevideo.com,DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
     sh(f"cd {d} && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lv-test "
        f"-addext 'subjectAltName={names}' -keyout server.key -out server.pem")
     keytool = Path(java).parent / "keytool"
@@ -173,6 +173,35 @@ def freeze(certs):
         raise AssertionError(f"заморозка не сработала: {size}")
     # После обрыва браузер подключается заново — и попадает на следующий способ.
     expect(curl_large("freeze.test", certs), 300000)
+
+
+def closed_video(certs):
+    """Видеосервер закрыт целиком: плеер должен быстро узнать об этом и перейти к другому."""
+    closed, spare = "rr1---sn-closed.googlevideo.com", "rr2---sn-open.googlevideo.com"
+    expect(curl("www.youtube.com", certs), "hello www.youtube.com")
+    expect(curl(spare, certs), "hello " + spare)
+    stop = threading.Event()
+
+    def others():
+        while not stop.wait(0.3):
+            curl("plain.test", certs)
+
+    background = threading.Thread(target=others)
+    background.start()
+    try:
+        started = time.time()
+        first = curl(closed, certs)
+        if first not in ("curl 35", "curl 56"):
+            raise AssertionError(f"ожидался обрыв, получено {first!r}")
+        took = time.time() - started
+        if took > 6:
+            raise AssertionError(f"слишком долго: {took:.1f} с")
+    finally:
+        stop.set()
+        background.join()
+    expect(curl(closed, certs, 1), "curl 7")  # теперь отказ сразу
+    expect(curl(spare, certs, 1), "hello " + spare)  # а способ для остальных не испорчен
+    return f"отказ через {took:.1f} с, потом сразу"
 
 
 def probe(args, certs):
@@ -616,6 +645,14 @@ def run_checks(args, certs, dpi):
         for host in ("www.instagram.com", "scontent-arn2-1.cdninstagram.com"):
             check(f"{host}: заблокированный адрес заменён",
                   lambda h=host: expect(curl(h, certs), f"hello {h}"))
+        check("i.ytimg.com: мёртвые адреса убраны из ответа", lambda: expect(
+            [socket.inet_ntoa(a) for a in re.findall(rb"\0\x04(....)", dns("i.ytimg.com", 1)[2],
+                                                     re.S)], ["203.0.113.10"]))
+        check("i.ytimg.com открывается сразу",
+              lambda: expect(curl("i.ytimg.com", certs, 1), "hello i.ytimg.com"))
+        check("сервер просит повторить ClientHello: имя скрыто и во второй раз",
+              lambda: expect(curl("again.test", certs), "hello again.test"))
+        check("видеосервер закрыт", lambda: closed_video(certs))
         telegram_checks(certs)
         check("соединение с Telegram умерло молча", lambda: telegram_dies(dpi))
         check("заморозка после 16 КБ распознана", lambda: freeze(certs))

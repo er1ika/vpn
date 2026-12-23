@@ -10,8 +10,16 @@ android {
         applicationId 'io.github.er1ika.localvpn'
         minSdk 26 // Os.setsockoptInt, без которого нельзя менять TTL
         targetSdk 34
-        versionCode 6
-        versionName '1.5'
+        versionCode 7
+        versionName '1.6'
+    }
+
+    buildTypes {
+        release {
+            // Отладочную сборку Android почти не оптимизирует, и она заметно медленнее. Ключ при этом
+            // отладочный: приложение не публикуется в магазине, а устанавливается вручную.
+            signingConfig signingConfigs.debug
+        }
     }
 
     compileOptions {

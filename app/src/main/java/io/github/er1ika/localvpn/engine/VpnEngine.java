@@ -30,6 +30,9 @@ public final class VpnEngine {
 
     interface Selectable {
         void onSelected(int readyOps, long now);
+
+        /** В этом соединении случилась ошибка: закрыть его, не трогая остальных. */
+        void abort();
     }
 
     private static final class Packet {
@@ -46,6 +49,8 @@ public final class VpnEngine {
     /** null, если платформа не даёт управлять сокетом. */
     final SocketControl control;
     final StrategyMemory strategies;
+    final AddressMemory addresses;
+    final HopMeter hops;
     final TelegramBridge telegram;
     /** Общий буфер чтения; им пользуется только поток движка. */
     final byte[] scratch = new byte[65536];
@@ -78,6 +83,8 @@ public final class VpnEngine {
         this.control = control;
         strategies = new StrategyMemory(store);
         tasks.add(strategies::reload);
+        addresses = new AddressMemory(strategies, this::avoid);
+        hops = new HopMeter(control);
         telegram = new TelegramBridge(config, resolver, control, strategies);
         this.listener = listener;
         dns = new DnsService(resolver);
@@ -93,6 +100,7 @@ public final class VpnEngine {
     private static void startThread(String name, Runnable body) {
         Thread t = new Thread(body, name);
         t.setDaemon(true);
+        t.setPriority(Thread.MAX_PRIORITY - 2); // на загруженном телефоне трафик не должен ждать
         t.start();
     }
 
@@ -111,6 +119,8 @@ public final class VpnEngine {
             for (TcpConnection c : new ArrayList<>(tcp.values())) c.reset();
             for (UdpSession s : new ArrayList<>(udp.values())) closeUdp(s);
             strategies.reload(); // у другого оператора могут работать другие способы
+            addresses.clear();
+            hops.clear();
             dns.clearCache();
             telegram.reset();
         });
@@ -118,7 +128,19 @@ public final class VpnEngine {
 
     /** Сохранённые способы изменились снаружи. */
     public void reloadStrategies() {
-        post(strategies::reload);
+        post(() -> {
+            strategies.reload();
+            addresses.clear();
+        });
+    }
+
+    private void avoid(int ip) {
+        dns.avoid(ip);
+    }
+
+    /** false и после {@link #stop}, и если туннель пропал. */
+    public boolean isRunning() {
+        return running;
     }
 
     public long bytesUp() {
@@ -175,7 +197,11 @@ public final class VpnEngine {
                 long now = now();
                 Packet p;
                 for (int i = 0; i < QUEUED_PACKETS && (p = inbox.poll()) != null; i++) {
-                    handlePacket(p.data, p.length, now);
+                    try {
+                        handlePacket(p.data, p.length, now);
+                    } catch (RuntimeException e) {
+                        unexpected(e); // один странный пакет не должен ронять весь VPN
+                    }
                     pool.offer(p);
                 }
                 for (TcpConnection c; (c = pendingAcks.poll()) != null; ) c.sendPendingAck();
@@ -185,8 +211,12 @@ public final class VpnEngine {
                 while (it.hasNext()) {
                     SelectionKey key = it.next();
                     it.remove();
-                    if (key.isValid()) {
-                        ((Selectable) key.attachment()).onSelected(key.readyOps(), now);
+                    Selectable owner = (Selectable) key.attachment();
+                    try {
+                        if (key.isValid()) owner.onSelected(key.readyOps(), now);
+                    } catch (RuntimeException e) {
+                        unexpected(e);
+                        owner.abort();
                     }
                 }
                 if (now >= nextTick) tick(now);
@@ -213,12 +243,24 @@ public final class VpnEngine {
 
     private void tick(long now) {
         nextTick = NEVER;
-        for (TcpConnection c : new ArrayList<>(tcp.values())) wakeAt(c.tick(now));
+        for (TcpConnection c : new ArrayList<>(tcp.values())) {
+            try {
+                wakeAt(c.tick(now));
+            } catch (RuntimeException e) {
+                unexpected(e);
+                c.abort();
+            }
+        }
         for (UdpSession s : new ArrayList<>(udp.values())) {
             long expires = s.lastActive + UdpSession.IDLE_TIMEOUT_MS;
             if (now >= expires) closeUdp(s);
             else wakeAt(expires);
         }
+    }
+
+    private static void unexpected(RuntimeException e) {
+        java.util.logging.Logger.getLogger("vpn").log(java.util.logging.Level.WARNING,
+                "ошибка в одном соединении", e);
     }
 
     void wakeAt(long time) {
@@ -266,7 +308,8 @@ public final class VpnEngine {
         }
         if (c != null) {
             c.onPacket(p, t, data, total, now);
-        } else if (syn && dst != dnsIp) {
+        } else if (syn && dst != dnsIp && (Telegram.covers(dst)
+                || !addresses.isClosed(dst, key.serverPort, now))) {
             if (tcp.size() >= MAX_TCP) evictOldestTcp();
             c = new TcpConnection(this, key);
             tcp.put(key, c);

@@ -23,6 +23,12 @@ final class TcpConnection implements VpnEngine.Selectable {
     private static final int READ_PER_EVENT = 256 * 1024;
 
     private static final long CONNECT_TIMEOUT_MS = 20_000;
+    /**
+     * Через сколько проверить, не закрыт ли адрес: если другие серверы отвечают, а этот нет, быстрый
+     * отказ полезнее ожидания — приложение сразу перейдёт к следующему адресу.
+     */
+    private static final long SLOW_CONNECT_MS = 4_000;
+    private static final long RECHECK_MS = 2_000;
     private static final long HELLO_TIMEOUT_MS = 500;
     /** Сколько соединение с адресом Telegram может молчать, пока неясно, куда его направить. */
     private static final long UNDECIDED_TIMEOUT_MS = 60_000;
@@ -102,6 +108,7 @@ final class TcpConnection implements VpnEngine.Selectable {
      */
     private boolean undecided;
     private long connectDeadline;
+    private long connectCheckAt;
     private boolean outputShut;
     private boolean serverFinished;
     private boolean gotResponse;
@@ -111,7 +118,10 @@ final class TcpConnection implements VpnEngine.Selectable {
 
     // Маскировка ClientHello
     private boolean helloHandled;
+    /** До каких пор ждать остаток ClientHello; 0 — не ждём. */
     private long helloDeadline;
+    /** Сервер мог попросить повторить ClientHello, и имя сайта в нём снова видно. */
+    private boolean mayRepeatHello;
     /** ClientHello целиком — пока его ещё можно отправить заново другим способом. */
     private byte[] hello;
     private ClientHello helloInfo;
@@ -186,7 +196,8 @@ final class TcpConnection implements VpnEngine.Selectable {
         connected = false;
         connectStarted = now;
         connectDeadline = now + CONNECT_TIMEOUT_MS;
-        engine.wakeAt(connectDeadline);
+        connectCheckAt = now + SLOW_CONNECT_MS;
+        engine.wakeAt(connectCheckAt);
         try {
             channel = SocketChannel.open();
             channel.configureBlocking(false);
@@ -205,6 +216,7 @@ final class TcpConnection implements VpnEngine.Selectable {
 
     private void onConnected(long now) throws IOException {
         connected = true;
+        connectCheckAt = 0;
         connectTime = now - connectStarted;
         if (!accepted) accept(now);
         else if (hello != null) sendHello(now);
@@ -349,7 +361,7 @@ final class TcpConnection implements VpnEngine.Selectable {
             clientReplied = true;
             if (first == TLS_ALERT && desync.risky()) {
                 // Подделка дошла до сервера, и ответил он на неё.
-                engine.strategies.reject(helloInfo.host, strategyIndex);
+                engine.addresses.reject(helloInfo.host, key.serverIp, strategyIndex);
                 records = null;
                 return;
             }
@@ -367,7 +379,8 @@ final class TcpConnection implements VpnEngine.Selectable {
             decide(now);
             return;
         }
-        if (!connected || (!helloHandled && !handleHello(now)) || senderAt != 0) return;
+        if (!connected || (!helloHandled && !handleHello(now)) || senderAt != 0
+                || (mayRepeatHello && !handleRepeatedHello(now))) return;
         writeQueue();
         if (toServer.isEmpty() && clientFinished && !outputShut) {
             outputShut = true;
@@ -411,9 +424,45 @@ final class TcpConnection implements VpnEngine.Selectable {
         toServer.clear();
         toServerBytes = 0;
         hello = start;
-        if (isAuto()) strategyIndex = engine.strategies.startFor(helloInfo.host);
+        if (isAuto()) strategyIndex = engine.addresses.startFor(helloInfo.host, key.serverIp);
         sendHello(now);
         return true;
+    }
+
+    /**
+     * Если сервер не понял ключей приложения, он просит повторить ClientHello (RFC 8446, 4.1.4).
+     * Отправляем его тем же способом, что и первый. Возвращает false, если нужно подождать остаток.
+     */
+    private boolean handleRepeatedHello(long now) throws IOException {
+        if (toServerBytes == 0 || !gotResponse) return true;
+        byte[] data = queued();
+        // Перед ним обычно стоит пустое сообщение ChangeCipherSpec.
+        int start = data[0] == 0x14 ? Math.min(6, data.length) : 0;
+        byte[] rest = java.util.Arrays.copyOfRange(data, start, data.length);
+        if (rest.length == 0) return true; // ClientHello ещё впереди
+        boolean tls = ClientHello.looksLikeTls(rest, rest.length);
+        boolean expired = helloDeadline != 0 && now >= helloDeadline;
+        if (tls && rest.length < ClientHello.recordLength(rest, rest.length) && !clientFinished
+                && !expired) {
+            if (helloDeadline == 0) helloDeadline = now + HELLO_TIMEOUT_MS;
+            engine.wakeAt(helloDeadline);
+            return false;
+        }
+        helloDeadline = 0;
+        mayRepeatHello = false;
+        ClientHello repeated = tls ? ClientHello.parse(rest, rest.length) : null;
+        if (repeated == null) return true;
+        toServer.clear();
+        toServerBytes = 0;
+        toServerOffset = 0;
+        channel.write(ByteBuffer.wrap(data, 0, start));
+        sender = new HelloSender(channel, engine.control, plan(rest, repeated));
+        continueHello(now);
+        return senderAt == 0;
+    }
+
+    private java.util.List<Desync.Step> plan(byte[] data, ClientHello info) {
+        return desync.plan(data, info, engine.hops.fakeTtl(key.serverIp));
     }
 
     private boolean isAuto() {
@@ -423,7 +472,7 @@ final class TcpConnection implements VpnEngine.Selectable {
     private void sendHello(long now) throws IOException {
         desync = isAuto() ? Desync.AUTO_ORDER[strategyIndex] : engine.config.desync;
         strategiesTried++;
-        sender = new HelloSender(channel, engine.control, desync.plan(hello, helloInfo));
+        sender = new HelloSender(channel, engine.control, plan(hello, helloInfo));
         continueHello(now);
     }
 
@@ -434,6 +483,7 @@ final class TcpConnection implements VpnEngine.Selectable {
             return;
         }
         senderAt = 0;
+        if (gotResponse) return; // это был повтор
         if (isAuto()) {
             responseDeadline = now + responseTimeout();
             engine.wakeAt(responseDeadline);
@@ -464,7 +514,13 @@ final class TcpConnection implements VpnEngine.Selectable {
         if (hello == null || !isAuto() || gotResponse || clientFinished) return false;
         // Запоминаем даже неудачу: если приложению надоест ждать, следующее соединение продолжит
         // с этого места, а не начнёт перебор сначала.
-        int next = engine.strategies.failed(helloInfo.host, strategyIndex);
+        int next = engine.addresses.failed(helloInfo.host, key.serverIp, key.serverPort,
+                strategyIndex, now);
+        if (next == AddressMemory.CLOSED) {
+            reset(); // приложение сразу перейдёт к другому серверу
+            return true;
+        }
+        engine.hops.measure(key.serverIp, key.serverPort, connectTime);
         if (strategiesTried >= Desync.AUTO_ORDER.length) {
             forgetHello();
             return false;
@@ -525,9 +581,13 @@ final class TcpConnection implements VpnEngine.Selectable {
             }
             if (!gotResponse) {
                 gotResponse = true;
-                if (helloInfo != null && isAuto() && !rejected) {
-                    engine.strategies.worked(helloInfo.host, strategyIndex);
+                mayRepeatHello = helloInfo != null && !rejected;
+                if (mayRepeatHello && isAuto()) {
+                    engine.addresses.worked(helloInfo.host, key.serverIp, key.serverPort,
+                            strategyIndex, now);
                     records = new TlsRecords();
+                } else {
+                    engine.addresses.answered(now);
                 }
                 forgetHello();
                 closeSender();
@@ -549,7 +609,7 @@ final class TcpConnection implements VpnEngine.Selectable {
         lastServerData = now;
         requestAt = 0;
         if (watchedBytes >= WATCHED_BYTES) {
-            engine.strategies.proved(helloInfo.host, strategyIndex);
+            engine.addresses.proved(helloInfo.host, key.serverIp, strategyIndex);
             records = null;
         } else if (records.incomplete()) {
             engine.wakeAt(now + CUT_TIMEOUT_MS);
@@ -562,13 +622,14 @@ final class TcpConnection implements VpnEngine.Selectable {
             if (sendRoom() == 0) lastServerData = now; // медлит приложение, а не сервер
             if (now < lastServerData + CUT_TIMEOUT_MS) return lastServerData + CUT_TIMEOUT_MS;
             // Обрыв заставит приложение подключиться заново — уже другим способом.
-            boolean rejected = engine.strategies.stalled(helloInfo.host, strategyIndex, 2);
+            boolean rejected = engine.addresses.stalled(helloInfo.host, key.serverIp,
+                    strategyIndex, 2);
             records = null;
             if (rejected) reset();
         } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
                 && watchedBytes <= SILENCE_MAX_BYTES) {
             if (now < requestAt + SILENCE_TIMEOUT_MS) return requestAt + SILENCE_TIMEOUT_MS;
-            engine.strategies.stalled(helloInfo.host, strategyIndex, 1);
+            engine.addresses.stalled(helloInfo.host, key.serverIp, strategyIndex, 1);
             records = null;
         }
         return Long.MAX_VALUE;
@@ -577,7 +638,9 @@ final class TcpConnection implements VpnEngine.Selectable {
     private void updateInterest() {
         if (closed || !connected || !selection.isValid()) return;
         int ops = 0;
-        if (helloHandled && senderAt == 0 && !toServer.isEmpty()) ops |= SelectionKey.OP_WRITE;
+        if (helloHandled && senderAt == 0 && helloDeadline == 0 && !toServer.isEmpty()) {
+            ops |= SelectionKey.OP_WRITE;
+        }
         if (!serverFinished) {
             if (sendRoom() > 0) {
                 ops |= SelectionKey.OP_READ;
@@ -651,7 +714,14 @@ final class TcpConnection implements VpnEngine.Selectable {
 
     /** Возвращает время, когда соединению снова понадобится внимание. */
     long tick(long now) {
-        if (!connected && now >= connectDeadline) serverFailed(now);
+        if (!connected && now >= connectDeadline) {
+            serverFailed(now);
+        } else if (!connected && connectCheckAt != 0 && now >= connectCheckAt) {
+            connectCheckAt = now + RECHECK_MS;
+            if (engine.addresses.unreachable(key.serverIp, key.serverPort, connectStarted, now)) {
+                reset();
+            }
+        }
         if (!closed && helloDeadline != 0 && now >= helloDeadline) {
             try {
                 flush(now);
@@ -693,6 +763,7 @@ final class TcpConnection implements VpnEngine.Selectable {
         if (closed) return Long.MAX_VALUE;
 
         long next = Math.min(frozenAt, connected ? idleAt : connectDeadline);
+        if (connectCheckAt != 0) next = Math.min(next, connectCheckAt);
         if (senderAt != 0) next = Math.min(next, senderAt);
         if (helloDeadline != 0) next = Math.min(next, helloDeadline);
         if (responseDeadline != 0) next = Math.min(next, responseDeadline);
@@ -713,6 +784,15 @@ final class TcpConnection implements VpnEngine.Selectable {
         if (closed) return;
         sendControl(Packets.RST | Packets.ACK, accepted ? sendNext : 0);
         close();
+    }
+
+    @Override
+    public void abort() {
+        try {
+            reset();
+        } finally {
+            close();
+        }
     }
 
     void close() {

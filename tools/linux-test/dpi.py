@@ -5,6 +5,8 @@ record.test — собирает TCP-поток по порядку и молч�
 strong.test — ещё и разбирает TLS-записи, но сдаётся, если начало потока пришло не по порядку;
 smart.test  — собирает поток в любом порядке и верит первому имени, которое увидел;
 freeze.test — как record.test, но пропускает ответ сервера и замораживает его после 16 КБ;
+again.test  — то же, что record.test, но сервер просит повторить ClientHello;
+googlevideo — видеосервер YouTube: любое соединение TLS теряется;
 dead.test   — недоступен всегда;
 203.0.113.17 — чужие домены Telegram: любое соединение TLS теряется, HTTP проходит;
 Telegram    — адреса датацентров закрыты, кроме двух; из входов закрыты два адреса, а на третьем
@@ -22,7 +24,8 @@ import socket
 import struct
 import sys
 
-MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze", 17: "tls"}
+MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze", 17: "tls",
+         18: "record", 19: "tls"}
 TELEGRAM = {
     "149.154.167.51": "dead", "149.154.165.111": "dead", "149.154.175.50": "dead",
     "91.105.192.100": "dead", "149.154.167.220": "dead", "149.154.170.100": "dead",
@@ -135,7 +138,8 @@ def verdict(ip):
     if mode == "tls":
         flow.blocked = payload[0] == 0x16
         return "drop" if flow.blocked else "pass"
-    host = (mode + ".test").encode() if ip[16] == 203 else b"telegram.org"
+    host = b"telegram.org" if ip[16] != 203 else b"again.test" if ip[19] == 18 \
+        else (mode + ".test").encode()
     if mode == "basic":
         found = host in payload
     elif mode == "smart":

@@ -31,17 +31,20 @@ final class DnsMessage {
         return name.toString().toLowerCase(java.util.Locale.ROOT);
     }
 
-    /** Ответ с одним IPv4-адресом. */
-    static byte[] answer(byte[] query, byte[] address, int ttl) {
-        int end = questionEnd(query);
-        byte[] r = Arrays.copyOf(header(query, end, 0), end + 16);
-        r[7] = 1; // одна запись
-        Packets.writeShort(r, end, 0xc000 | HEADER); // то же имя, что в вопросе
-        r[end + 3] = TYPE_A;
-        r[end + 5] = 1; // интернет
-        Packets.writeInt(r, end + 6, ttl);
-        r[end + 11] = 4;
-        System.arraycopy(address, 0, r, end + 12, 4);
+    /** Ответ с заданными IPv4-адресами. */
+    static byte[] answer(byte[] query, List<byte[]> addresses, int ttl) {
+        int p = questionEnd(query);
+        byte[] r = Arrays.copyOf(header(query, p, 0), p + 16 * addresses.size());
+        Packets.writeShort(r, 6, addresses.size());
+        for (byte[] address : addresses) {
+            Packets.writeShort(r, p, 0xc000 | HEADER); // то же имя, что в вопросе
+            r[p + 3] = TYPE_A;
+            r[p + 5] = 1; // интернет
+            Packets.writeInt(r, p + 6, ttl);
+            r[p + 11] = 4;
+            System.arraycopy(address, 0, r, p + 12, 4);
+            p += 16;
+        }
         return r;
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Включает приложение в подключённом эмуляторе и проверяет, что трафик действительно идёт через него.
 
-    python3 tools/android-test/run.py app-debug.apk check.jar каталог_для_снимков
+    python3 tools/android-test/run.py app-release.apk check.jar каталог_для_снимков
 
 check.jar — HttpsCheck.java и TelegramCheck.java, собранные d8 (см. .github/workflows/build.yml).
 """
@@ -188,6 +188,44 @@ def tunnel_bytes():
     return int(match.group(1)) if match else 0
 
 
+def allow_background():
+    """Нажимает «Разрешить» в системном окне и проверяет, что Android это запомнил."""
+    match = re.search(r'text="(?i:allow)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
+    if match:
+        x1, y1, x2, y2 = map(int, match.groups())
+        shell(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+        time.sleep(1)
+    return PACKAGE in shell("dumpsys deviceidle whitelist")
+
+
+def tunnel_name():
+    match = re.search(r"\b(tun\d+):", shell("cat /proc/net/dev", check=False))
+    return match and match.group(1)
+
+
+def check_survival():
+    """VPN возвращается сам, что бы с ним ни случилось. Нужен root."""
+    pid = shell(f"pidof {PACKAGE}")
+    shell(f"ip link delete {tunnel_name()}")
+    wait_for("туннель пропал и создан заново",
+             lambda: tunnel_name() and dns_works() and http_works(), 60)
+    if shell(f"pidof {PACKAGE}") != pid:
+        raise AssertionError("вместо туннеля перезапустилось всё приложение")
+    shell("input keyevent HOME")
+    time.sleep(2)
+    shell(f"kill -9 {pid}")
+    wait_for("приложение убито, VPN вернулся", lambda: shell(f"pidof {PACKAGE}", check=False)
+             not in ("", pid) and tunnel_name() and dns_works() and http_works(), 90)
+    shell(f"am force-stop {PACKAGE}")
+    wait_for("приложение остановлено", lambda: not tunnel_name())
+    shell("am broadcast --include-stopped-packages -a android.intent.action.BOOT_COMPLETED"
+          f" -n {PACKAGE}/.BootReceiver")
+    wait_for("VPN включился после перезагрузки",
+             lambda: tunnel_name() and dns_works() and http_works(), 60)
+    shell(f"am start -W -n {PACKAGE}/.MainActivity")
+    wait_for("экран снова показывает «Включён»", lambda: "Включён" in screen())
+
+
 def main():
     shots.mkdir(parents=True, exist_ok=True)
     shell("settings put global hide_error_dialogs 1")  # эмулятор медленный, система может зависать
@@ -203,6 +241,7 @@ def main():
     screenshot("1-off")
 
     tap("Включить VPN")
+    wait_for("Android просит разрешить работу в фоне", allow_background)
     wait_for("туннель создан", tunnel_up)
     wait_for("экран показывает «Включён»", lambda: "Включён" in screen())
     wait_for("DNS через туннель", dns_works)
@@ -250,6 +289,7 @@ def main():
     if answers != len(DATACENTERS):
         raise AssertionError("Telegram через VPN при закрытых датацентрах")
     check_spare()
+    check_survival()
 
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
