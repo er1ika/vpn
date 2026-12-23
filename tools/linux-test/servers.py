@@ -19,6 +19,10 @@ NAMES = {
     "dead.test": "203.0.113.14",
     "smart.test": "203.0.113.15",
     "freeze.test": "203.0.113.16",
+    # Ближайший адрес заблокирован, а «в других странах» выдаётся рабочий.
+    "www.instagram.com": "203.0.113.14",
+    "scontent-arn2-1.cdninstagram.com": "203.0.113.14",
+    "scontent.cdninstagram.com": "203.0.113.14",
 }
 dns_hits = {}
 
@@ -75,6 +79,8 @@ def dns_answer(query):
     name = ".".join(labels).lower()
     dns_hits[name] = dns_hits.get(name, 0) + 1
     ip = NAMES.get(name)
+    if query[11] and name == "scontent.cdninstagram.com":  # вопрос от имени другой сети
+        ip = "203.0.113.10" if query[-3:] == b"\x5a\xb0\x00" else "203.0.113.14"
     header = query[:2] + (b"\x81\x80" if ip else b"\x81\x83")
     header += struct.pack(">HHHH", 1, 1 if ip else 0, 0, 0)
     record = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 300, 4) + socket.inet_aton(ip) if ip else b""
@@ -145,7 +151,7 @@ def udp_echo(port):
 def main():
     certs, role = sys.argv[1:]
     if role == "remote":
-        for ip in [*NAMES.values(), "203.0.113.53"]:
+        for ip in {*NAMES.values(), "203.0.113.53"}:
             https(ip, certs)
     else:
         threading.Thread(target=Server(("0.0.0.0", 8080), Handler).serve_forever,

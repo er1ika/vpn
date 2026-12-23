@@ -24,7 +24,7 @@
     <string name="check_progress">Проверяем: способ %1$d из %2$d</string>
     <string name="check_ok">Открывается. Способ: %1$s</string>
     <string name="check_no_dns">Не удалось узнать адрес. Проверьте интернет или выберите другой DNS-сервер.</string>
-    <string name="check_no_connection">Сервер недоступен: похоже на блокировку по IP-адресу. Маскировка здесь не поможет.</string>
+    <string name="check_no_connection">Сервер недоступен: похоже на блокировку по IP-адресу. Работающих адресов не нашлось.</string>
     <string name="check_no_answer">Ни один способ не подошёл</string>
     <string name="check_frozen">Начинает загружаться, но обрывается. Ни один способ не подошёл.</string>
     <string name="check_again">Проверить ещё раз</string>

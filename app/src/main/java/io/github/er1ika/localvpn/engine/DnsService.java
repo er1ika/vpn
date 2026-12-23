@@ -124,6 +124,7 @@ final class DnsService {
     }
 
     void clearCache() {
+        resolver.reset();
         synchronized (cache) {
             cache.clear();
         }

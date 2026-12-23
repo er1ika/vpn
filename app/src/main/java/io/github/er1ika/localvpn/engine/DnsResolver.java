@@ -5,4 +5,7 @@ import java.io.IOException;
 /** Отправляет «сырой» DNS-запрос и возвращает «сырой» ответ. Блокирующий вызов. */
 public interface DnsResolver {
     byte[] resolve(byte[] query) throws IOException;
+
+    /** Телефон сменил сеть: всё, что узнали о прежней, больше не верно. */
+    default void reset() {}
 }

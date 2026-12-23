@@ -24,7 +24,8 @@ public final class CheckActivity extends Activity {
     private enum Service {
         YOUTUBE("YouTube", "www.youtube.com/", "redirector.googlevideo.com/report_mapping?di=no",
                 "i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg"),
-        INSTAGRAM("Instagram", "www.instagram.com/", "static.cdninstagram.com/"),
+        INSTAGRAM("Instagram", "www.instagram.com/", "i.instagram.com/",
+                "static.cdninstagram.com/"),
         DISCORD("Discord", "discord.com/", "cdn.discordapp.com/");
 
         final String title;

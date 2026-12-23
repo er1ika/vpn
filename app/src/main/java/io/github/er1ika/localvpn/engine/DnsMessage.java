@@ -16,6 +16,48 @@ final class DnsMessage {
 
     private DnsMessage() {}
 
+    /** Имя из запроса IPv4-адреса в нижнем регистре; null для всех остальных запросов. */
+    static String addressQuestion(byte[] m) {
+        int end = questionEnd(m);
+        if (end < 0 || questionType(m, end) != TYPE_A) return null;
+        StringBuilder name = new StringBuilder();
+        for (int p = HEADER; m[p] != 0; ) {
+            int size = m[p] & 0xff;
+            if (size >= 0xc0) return null; // сжатие в вопросе не встречается
+            if (name.length() > 0) name.append('.');
+            name.append(new String(m, p + 1, size, StandardCharsets.US_ASCII));
+            p += 1 + size;
+        }
+        return name.toString().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Ответ с одним IPv4-адресом. */
+    static byte[] answer(byte[] query, byte[] address, int ttl) {
+        int end = questionEnd(query);
+        byte[] r = Arrays.copyOf(header(query, end, 0), end + 16);
+        r[7] = 1; // одна запись
+        Packets.writeShort(r, end, 0xc000 | HEADER); // то же имя, что в вопросе
+        r[end + 3] = TYPE_A;
+        r[end + 5] = 1; // интернет
+        Packets.writeInt(r, end + 6, ttl);
+        r[end + 11] = 4;
+        System.arraycopy(address, 0, r, end + 12, 4);
+        return r;
+    }
+
+    /** Запрос адреса от имени чужой сети /24 (EDNS Client Subnet, RFC 7871). */
+    static byte[] query(String host, byte[] network) {
+        byte[] q = query(host);
+        byte[] option = {
+            0, TYPE_OPT, 0x10, 0, 0, 0, 0, 0, 0, 11, // запись OPT: ответ до 4096 байтов
+            0, 8, 0, 7, 0, 1, 24, 0, network[0], network[1], network[2],
+        };
+        byte[] result = Arrays.copyOf(q, q.length + 1 + option.length); // имя записи — пустое
+        result[11] = 1;
+        System.arraycopy(option, 0, result, q.length + 1, option.length);
+        return result;
+    }
+
     /** Запрос IPv4-адреса. */
     static byte[] query(String host) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
