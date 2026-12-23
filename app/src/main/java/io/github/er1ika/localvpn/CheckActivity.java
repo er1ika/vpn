@@ -119,7 +119,6 @@ public final class CheckActivity extends Activity {
 
     private void checkTelegram(DnsResolver resolver, SocketControl control) {
         boolean spare = settings.telegramSpare();
-        // Здесь способ подбирается сам, даже если для сайтов он выбран вручную.
         EngineConfig config = new EngineConfig(null, true, spare);
         int closed;
         try {

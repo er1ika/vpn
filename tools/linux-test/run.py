@@ -519,6 +519,11 @@ def run_checks(args, certs):
         check("все соединения закрыты", lambda: no_leaks(engine))
         check("покой", lambda: idle_cpu(engine))
 
+    print("Способ выбран вручную и не подходит")
+    with Engine(args, certs, "NONE") as engine:
+        check("Telegram подбирает свой",
+              lambda: telegram("149.154.175.50", "kws1.web.telegram.org"))
+
     print("Запасной путь Telegram")
     with Engine(args, certs, "AUTO", telegram_spare=True) as engine:
         check("датацентр без веб-входа", lambda: telegram("91.105.192.100", "spare 203"))

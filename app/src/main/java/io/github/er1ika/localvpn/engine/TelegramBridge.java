@@ -230,23 +230,18 @@ final class TelegramBridge {
                 throw e;
             }
             if (route.host == null) return new TelegramLink.Direct(channel, selector);
-            boolean auto = config.desync == null;
-            int index = auto ? strategies.startFor(route.site) : 0;
-            Desync desync = auto ? Desync.AUTO_ORDER[index] : config.desync;
+            // Способ, выбранный вручную, подбирали для сайтов: здесь он может только помешать.
+            int index = strategies.startFor(route.site);
             TelegramLink.Web link = null;
             int status;
             try {
                 TlsClient tls = new TlsClient(channel, selector, route.host);
                 link = new TelegramLink.Web(tls, route.datacenter);
-                tls.handshake(desync, control, ANSWER_TIMEOUT_MS);
+                tls.handshake(Desync.AUTO_ORDER[index], control, ANSWER_TIMEOUT_MS);
                 status = link.upgrade(route.host, ANSWER_TIMEOUT_MS);
             } catch (IOException e) {
                 if (link != null) link.close();
                 VpnEngine.closeQuietly(channel);
-                if (!auto) {
-                    pause(route);
-                    throw e;
-                }
                 // Параллельные соединения пробуют один и тот же способ: считаем его один раз.
                 boolean first = strategies.startFor(route.site) == index;
                 strategies.failed(route.site, index);
@@ -258,7 +253,7 @@ final class TelegramBridge {
                 if (VpnEngine.now() >= deadline || Thread.currentThread().isInterrupted()) throw e;
                 continue;
             }
-            if (auto) strategies.worked(route.site, index);
+            strategies.worked(route.site, index);
             failures.remove(name(route));
             if (status == 101) return link;
             link.close();
@@ -334,14 +329,14 @@ final class TelegramBridge {
 
     /** Загрузка замерла на полуслове. */
     void frozen(Route route) {
-        if (route.host != null && config.desync == null) {
+        if (route.host != null) {
             strategies.stalled(route.site, strategies.startFor(route.site), 2);
         }
     }
 
     /** Передано столько, что заморозка соединения не коснулась. */
     void proved(Route route) {
-        if (route.host != null && config.desync == null) {
+        if (route.host != null) {
             strategies.proved(route.site, strategies.startFor(route.site));
         }
     }
