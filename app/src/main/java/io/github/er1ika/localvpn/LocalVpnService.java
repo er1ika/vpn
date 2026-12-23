@@ -35,6 +35,7 @@ import java.util.function.Supplier;
 
 /** Держит VPN включённым. Всё, что видит экран приложения, лежит в статических полях. */
 public final class LocalVpnService extends VpnService {
+    private static final String ACTION_APPLY = "io.github.er1ika.localvpn.APPLY";
     private static final String ACTION_STOP = "io.github.er1ika.localvpn.STOP";
     private static final String CHANNEL = "status";
     private static final int NOTIFICATION = 1;
@@ -65,6 +66,12 @@ public final class LocalVpnService extends VpnService {
 
     /** Включает VPN, а если он уже включён — применяет новые настройки. */
     static void start(Context context) {
+        context.startForegroundService(
+                new Intent(context, LocalVpnService.class).setAction(ACTION_APPLY));
+    }
+
+    /** Включает VPN после перезагрузки телефона. Уже включённый не трогает. */
+    static void startAfterBoot(Context context) {
         context.startForegroundService(new Intent(context, LocalVpnService.class));
     }
 
@@ -114,9 +121,13 @@ public final class LocalVpnService extends VpnService {
         // Сюда же приходит система: режим «Постоянный VPN» и перезапуск после нехватки памяти.
         try {
             showNotification();
-            main.removeCallbacksAndMessages(null);
-            startEngine();
-            new Settings(this).setEnabled(true);
+            boolean apply = intent != null && ACTION_APPLY.equals(intent.getAction());
+            // Система может прислать запуск и работающему VPN: новый туннель оборвал бы соединения.
+            if (apply || engine == null) {
+                main.removeCallbacksAndMessages(null);
+                startEngine();
+                new Settings(this).setEnabled(true);
+            }
             return START_STICKY;
         } catch (IOException | RuntimeException e) {
             shutDown(getString(R.string.error_start, describe(e)));

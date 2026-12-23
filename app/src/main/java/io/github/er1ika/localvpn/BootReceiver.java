@@ -12,7 +12,7 @@ public final class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
         if (!new Settings(context).enabled() || VpnService.prepare(context) != null) return;
         try {
-            LocalVpnService.start(context);
+            LocalVpnService.startAfterBoot(context);
         } catch (IllegalStateException forbidden) {
             // Android запретил запуск из фона; пользователь включит VPN сам.
         }

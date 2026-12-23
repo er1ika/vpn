@@ -211,6 +211,11 @@ def check_survival():
              lambda: tunnel_name() and dns_works() and http_works(), 60)
     if shell(f"pidof {PACKAGE}") != pid:
         raise AssertionError("вместо туннеля перезапустилось всё приложение")
+    name = tunnel_name()
+    shell(f"am broadcast -a android.intent.action.BOOT_COMPLETED -n {PACKAGE}/.BootReceiver")
+    time.sleep(3)
+    if tunnel_name() != name:
+        raise AssertionError("лишний запуск пересоздал работающий туннель")
     shell("input keyevent HOME")
     time.sleep(2)
     shell(f"kill -9 {pid}")
@@ -248,7 +253,7 @@ def main():
     before = tunnel_bytes()
     wait_for("HTTP через туннель", http_works)
     if tunnel_bytes() <= before:
-        raise AssertionError("ответ пришёл мимо туннеля")
+        raise AssertionError(f"ответ пришёл мимо туннеля ({tunnel_name()})")
     check_https()
     time.sleep(2)
     screenshot("2-on")
