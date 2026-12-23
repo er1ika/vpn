@@ -5,7 +5,9 @@ record.test — собирает TCP-поток по порядку и молч�
 strong.test — ещё и разбирает TLS-записи, но сдаётся, если начало потока пришло не по порядку;
 smart.test  — собирает поток в любом порядке и верит первому имени, которое увидел;
 freeze.test — как record.test, но пропускает ответ сервера и замораживает его после 16 КБ;
-dead.test   — недоступен всегда.
+dead.test   — недоступен всегда;
+Telegram    — адреса датацентров закрыты, кроме двух; из входов закрыты два адреса, а на третьем
+              соединения с telegram.org режутся, как у record.test.
 
 До серверов ещё несколько маршрутизаторов, поэтому пакеты с небольшим TTL видит только DPI.
 """
@@ -15,6 +17,11 @@ import struct
 import sys
 
 MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze"}
+TELEGRAM = {
+    "149.154.167.51": "dead", "149.154.165.111": "dead", "149.154.175.50": "dead",
+    "91.105.192.100": "dead", "149.154.167.220": "dead", "149.154.170.100": "dead",
+    "149.154.174.100": "record",
+}
 ALLOWED = b"www.google.com"
 HOPS_BEHIND = 10
 FREEZE_AFTER = 16_000
@@ -88,7 +95,7 @@ def answer(ip):
 
 def verdict(ip):
     """Возвращает 'pass', 'drop' или 'reset' для пакета от клиента."""
-    mode = MODES.get(ip[19]) if ip[16] == 203 else None
+    mode = MODES.get(ip[19]) if ip[16] == 203 else TELEGRAM.get(socket.inet_ntoa(ip[16:20]))
     if not mode or ip[9] != 6:
         return "pass"
     if mode == "dead":
@@ -107,7 +114,7 @@ def verdict(ip):
         return "drop"
     if not payload or flow.gave_up and mode == "smart":
         return "pass"
-    host = (mode + ".test").encode()
+    host = (mode + ".test").encode() if ip[16] == 203 else b"telegram.org"
     if mode == "basic":
         found = host in payload
     elif mode == "smart":

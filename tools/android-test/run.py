@@ -3,7 +3,7 @@
 
     python3 tools/android-test/run.py app-debug.apk check.jar каталог_для_снимков
 
-check.jar — HttpsCheck.java, собранный d8 (см. .github/workflows/build.yml).
+check.jar — HttpsCheck.java и TelegramCheck.java, собранные d8 (см. .github/workflows/build.yml).
 """
 import re
 import subprocess
@@ -88,6 +88,24 @@ def check_https():
     print(last["https"])
     if last["https"].count(" OK 200") != len(urls):
         raise AssertionError("HTTPS через туннель")
+
+
+DATACENTERS = ("149.154.175.50", "149.154.167.51", "149.154.175.100", "149.154.167.91", "149.154.171.5")
+
+
+def telegram_answers():
+    """Сколько датацентров ответило приложению, которое подключается к ним напрямую."""
+    last["telegram"] = shell("CLASSPATH=/data/local/tmp/check.jar app_process /"
+                             " io.github.er1ika.localvpn.engine.TelegramCheck "
+                             + " ".join(DATACENTERS) + " 2>&1", check=False)[-1500:]
+    print(last["telegram"])
+    return last["telegram"].count(" OK")
+
+
+def block_telegram():
+    """Закрывает адреса датацентров, как это делают провайдеры. Туннель не трогает."""
+    for ip in DATACENTERS:
+        shell(f"iptables -I OUTPUT ! -o tun0 -d {ip} -j DROP")
 
 
 def https_broken():
@@ -175,10 +193,10 @@ def main():
         shell("cmd uimode night no")
         time.sleep(3)
 
-    tap("Проверить YouTube, Instagram, Discord")
+    tap("Проверить YouTube, Telegram, Instagram, Discord")
     wait_for("сайты проверены", lambda: "Проверяем" not in checked(), 200)
     screenshot("3-check")
-    if last["check"].count("Открывается") != 3:
+    if last["check"].count("Открывается") != 4:
         raise AssertionError("проверка сайтов")
     shell("input keyevent BACK")
     time.sleep(1)
@@ -197,6 +215,12 @@ def main():
 
     check_fake()
 
+    block_telegram()
+    answers = telegram_answers()
+    print(f"::notice title=Telegram через VPN::{last['telegram']}".replace("\n", "%0A"))
+    if answers != len(DATACENTERS):
+        raise AssertionError("Telegram через VPN при закрытых датацентрах")
+
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())
     time.sleep(1)
@@ -209,6 +233,8 @@ def main():
     tap("Выключить VPN")
     wait_for("туннель убран", lambda: not tunnel_up())
     wait_for("интернет без VPN", http_works)
+    if telegram_answers():
+        raise AssertionError("датацентры должны были быть закрыты")
 
     crashes = adb("logcat", "-d", "-b", "crash")
     if PACKAGE in crashes:

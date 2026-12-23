@@ -46,6 +46,7 @@ public final class VpnEngine {
     /** null, если платформа не даёт управлять сокетом. */
     final SocketControl control;
     final StrategyMemory strategies;
+    final TelegramBridge telegram;
     /** Общий буфер чтения; им пользуется только поток движка. */
     final byte[] scratch = new byte[65536];
 
@@ -77,6 +78,7 @@ public final class VpnEngine {
         this.control = control;
         strategies = new StrategyMemory(store);
         tasks.add(strategies::reload);
+        telegram = new TelegramBridge(config, resolver, control, strategies);
         this.listener = listener;
         dns = new DnsService(resolver);
         selector = Selector.open();
@@ -98,6 +100,7 @@ public final class VpnEngine {
     public void stop() {
         running = false;
         dns.close();
+        telegram.close();
         closeQuietly(tun);
         selector.wakeup();
     }
@@ -109,6 +112,7 @@ public final class VpnEngine {
             for (UdpSession s : new ArrayList<>(udp.values())) closeUdp(s);
             strategies.reload(); // у другого оператора могут работать другие способы
             dns.clearCache();
+            telegram.reset();
         });
     }
 

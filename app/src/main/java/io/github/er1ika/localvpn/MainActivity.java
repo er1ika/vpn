@@ -17,6 +17,7 @@ import android.widget.ImageButton;
 import android.widget.Switch;
 import android.widget.TextView;
 import io.github.er1ika.localvpn.engine.VpnEngine;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 public final class MainActivity extends Activity {
@@ -56,13 +57,19 @@ public final class MainActivity extends Activity {
                 i -> settings.setMode(Settings.Mode.values()[i])));
         findViewById(R.id.apps_row).setOnClickListener(
                 v -> startActivity(new Intent(this, AppsActivity.class)));
-        Switch quic = findViewById(R.id.quic_switch);
-        quic.setChecked(settings.blockQuic());
-        quic.setOnCheckedChangeListener((v, checked) -> {
-            settings.setBlockQuic(checked);
+        bindSwitch(R.id.quic_row, R.id.quic_switch, settings.blockQuic(), settings::setBlockQuic);
+        bindSwitch(R.id.telegram_row, R.id.telegram_switch, settings.telegramSpare(),
+                settings::setTelegramSpare);
+    }
+
+    private void bindSwitch(int row, int id, boolean value, Consumer<Boolean> save) {
+        Switch view = findViewById(id);
+        view.setChecked(value);
+        view.setOnCheckedChangeListener((v, checked) -> {
+            save.accept(checked);
             applySettings();
         });
-        findViewById(R.id.quic_row).setOnClickListener(v -> quic.toggle());
+        findViewById(row).setOnClickListener(v -> view.toggle());
     }
 
     @Override

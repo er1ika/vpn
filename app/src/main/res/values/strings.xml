@@ -16,7 +16,7 @@
     <string name="error_start">Не удалось запустить: %1$s</string>
     <string name="error_lost">VPN остановился: %1$s</string>
 
-    <string name="check_title">Проверить YouTube, Instagram, Discord</string>
+    <string name="check_title">Проверить YouTube, Telegram, Instagram, Discord</string>
     <string name="check_activity">Проверка сайтов</string>
     <string name="check_summary">Подобрать способ обхода для этой сети</string>
     <string name="check_hint">Приложение открывает каждый сайт разными способами и запоминает тот, который сработал в этой сети. Это занимает до двух минут. Дома и в мобильной сети проверьте отдельно.</string>
@@ -27,12 +27,19 @@
     <string name="check_no_connection">Сервер недоступен: похоже на блокировку по IP-адресу. Работающих адресов не нашлось.</string>
     <string name="check_no_answer">Ни один способ не подошёл</string>
     <string name="check_frozen">Начинает загружаться, но обрывается. Ни один способ не подошёл.</string>
+    <string name="telegram_ok">Открывается через веб-вход Telegram. Прокси не нужен: если он включён в самом Telegram, выключите его.</string>
+    <string name="telegram_partial">Открывается, но часть фото, видео и стикеров может не загрузиться: закрыто %1$d из %2$d входов.</string>
+    <string name="telegram_closed">Все входы в Telegram закрыты.</string>
+    <string name="telegram_try_spare">Попробуйте включить «Запасной путь для Telegram» в настройках.</string>
+    <string name="telegram_spare_failed">Запасной путь тоже не помог. Попробуйте проверить ещё раз позже.</string>
     <string name="check_again">Проверить ещё раз</string>
 
     <string name="dns_title">DNS-сервер</string>
     <string name="mode_title">Маскировка имён сайтов</string>
     <string name="quic_title">Отключить QUIC</string>
     <string name="quic_summary">Нужно для маскировки: видео и сайты перейдут на обычный HTTPS</string>
+    <string name="telegram_title">Запасной путь для Telegram</string>
+    <string name="telegram_summary">Если обычный вход закрыт. Идёт через чужие серверы: прочитать переписку они не могут, но видят ваш IP-адрес и что вы пользуетесь Telegram.</string>
     <string name="apps_title">Приложения без VPN</string>
     <string name="apps_none">Все приложения работают через VPN</string>
     <string name="apps_hint">Отметьте приложения, которым VPN мешает, — например, банки. Они пойдут в интернет напрямую.</string>

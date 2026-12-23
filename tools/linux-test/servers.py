@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 
+import mtproto
+
 NAMES = {
     "plain.test": "203.0.113.10",
     "basic.test": "203.0.113.11",
@@ -23,7 +25,10 @@ NAMES = {
     "www.instagram.com": "203.0.113.14",
     "scontent-arn2-1.cdninstagram.com": "203.0.113.14",
     "scontent.cdninstagram.com": "203.0.113.14",
+    "t.me": "149.154.167.99",
 }
+SPARE = "203.0.113.17"  # чужие домены за Cloudflare
+ENTRANCES = ("149.154.167.220", "149.154.167.99", "149.154.174.100", "149.154.170.100", SPARE)
 dns_hits = {}
 
 
@@ -41,7 +46,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/dns-hits":
+        if self.path == "/apiws":
+            mtproto.serve_websocket(self)
+        elif self.path == "/dns-hits":
             self.reply(json.dumps(dns_hits).encode())
         elif self.path.startswith("/bytes/"):
             left = int(self.path.split("/")[2])
@@ -78,7 +85,7 @@ def dns_answer(query):
     end += 5
     name = ".".join(labels).lower()
     dns_hits[name] = dns_hits.get(name, 0) + 1
-    ip = NAMES.get(name)
+    ip = SPARE if name.startswith("kws") else NAMES.get(name)
     if query[11] and name == "scontent.cdninstagram.com":  # вопрос от имени другой сети
         ip = "203.0.113.10" if query[-3:] == b"\x5a\xb0\x00" else "203.0.113.14"
     header = query[:2] + (b"\x81\x80" if ip else b"\x81\x83")
@@ -105,7 +112,7 @@ def https(ip, certs):
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-def tcp(port, action):
+def tcp(port, action, ip="0.0.0.0"):
     class Tcp(socketserver.BaseRequestHandler):
         def handle(self):
             action(self.request)
@@ -114,7 +121,7 @@ def tcp(port, action):
         allow_reuse_address = True
         daemon_threads = True
 
-    threading.Thread(target=ThreadedTcp(("0.0.0.0", port), Tcp).serve_forever, daemon=True).start()
+    threading.Thread(target=ThreadedTcp((ip, port), Tcp).serve_forever, daemon=True).start()
 
 
 def banner(s):
@@ -151,8 +158,10 @@ def udp_echo(port):
 def main():
     certs, role = sys.argv[1:]
     if role == "remote":
-        for ip in {*NAMES.values(), "203.0.113.53"}:
+        for ip in {*NAMES.values(), *ENTRANCES, "203.0.113.53"}:
             https(ip, certs)
+        for ip in mtproto.DATACENTERS:
+            tcp(443, mtproto.serve_direct, ip)
     else:
         threading.Thread(target=Server(("0.0.0.0", 8080), Handler).serve_forever,
                          daemon=True).start()
