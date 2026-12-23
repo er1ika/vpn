@@ -47,15 +47,15 @@ def screen():
     return shell("cat /sdcard/ui.xml", check=False)
 
 
-def tap(text):
+def tap(text, up=False):
     pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
     for attempt in range(6):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
         if match:
             break
-        if attempt >= 2:  # на маленьком экране строка может быть ниже края
-            shell("input swipe 200 600 200 400")
+        if attempt >= 2:  # на маленьком экране строка может быть ниже края или, в списке, выше
+            shell("input swipe 200 400 200 600" if up else "input swipe 200 600 200 400")
         time.sleep(1)
     else:
         raise AssertionError(f"на экране нет «{text}»")
@@ -114,7 +114,7 @@ def check_spare():
     # Поддельный пакет в этой сети доходит до сервера и ломает HTTPS сам по себе.
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
-    tap("Автоматически")
+    tap("Автоматически", up=True)
     time.sleep(2)
     check_https()
     block(ENTRANCES)
