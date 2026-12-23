@@ -24,6 +24,8 @@ final class TcpConnection implements VpnEngine.Selectable {
 
     private static final long CONNECT_TIMEOUT_MS = 20_000;
     private static final long HELLO_TIMEOUT_MS = 500;
+    /** Сколько соединение с адресом Telegram может молчать, пока неясно, куда его направить. */
+    private static final long UNDECIDED_TIMEOUT_MS = 60_000;
     /** Сколько ждать первого байта от сервера, прежде чем сменить способ. */
     private static final long MIN_RESPONSE_TIMEOUT_MS = 1_200;
     private static final long MAX_RESPONSE_TIMEOUT_MS = 3_000;
@@ -94,6 +96,11 @@ final class TcpConnection implements VpnEngine.Selectable {
     private SocketChannel channel;
     private SelectionKey selection;
     private boolean connected;
+    /**
+     * Адрес принадлежит Telegram, и куда подключаться, станет ясно по первым данным: на тех же
+     * адресах работают и датацентры, и сайты вроде t.me.
+     */
+    private boolean undecided;
     private long connectDeadline;
     private boolean outputShut;
     private boolean serverFinished;
@@ -140,7 +147,14 @@ final class TcpConnection implements VpnEngine.Selectable {
         clientWindow = Packets.readShort(p, t + 14);
         readOptions(p, t + Packets.TCP_HEADER, optionsEnd);
         lastActive = now;
-        connect(now);
+        if (Telegram.covers(key.serverIp)) {
+            undecided = true;
+            connectDeadline = now + UNDECIDED_TIMEOUT_MS;
+            engine.wakeAt(connectDeadline);
+            accept(now);
+        } else {
+            connect(now);
+        }
     }
 
     private void readOptions(byte[] p, int off, int end) {
@@ -192,18 +206,56 @@ final class TcpConnection implements VpnEngine.Selectable {
     private void onConnected(long now) throws IOException {
         connected = true;
         connectTime = now - connectStarted;
-        if (!accepted) {
-            accepted = true;
-            byte[] options = windowScaling
-                    ? new byte[] {2, 4, 0, 0, 1, 3, 3, WINDOW_SHIFT} : new byte[] {2, 4, 0, 0};
-            Packets.writeShort(options, 2,
-                    EngineConfig.MTU - Packets.IP_HEADER - Packets.TCP_HEADER);
-            send(Packets.SYN | Packets.ACK, options, NO_BYTES, 0, 0, now);
-        } else if (hello != null) {
-            sendHello(now);
-        }
+        if (!accepted) accept(now);
+        else if (hello != null) sendHello(now);
         flush(now);
         updateInterest();
+    }
+
+    private void accept(long now) {
+        accepted = true;
+        byte[] options = windowScaling
+                ? new byte[] {2, 4, 0, 0, 1, 3, 3, WINDOW_SHIFT} : new byte[] {2, 4, 0, 0};
+        Packets.writeShort(options, 2, EngineConfig.MTU - Packets.IP_HEADER - Packets.TCP_HEADER);
+        send(Packets.SYN | Packets.ACK, options, NO_BYTES, 0, 0, now);
+    }
+
+    /** Решает по первым данным, куда направить соединение с адресом Telegram. */
+    private void decide(long now) throws IOException {
+        if (toServerBytes == 0) {
+            if (clientFinished) reset();
+            return;
+        }
+        byte[] start = queued();
+        boolean tls = start.length >= 6 && ClientHello.looksLikeTls(start, start.length);
+        boolean expired = helloDeadline != 0 && now >= helloDeadline;
+        if (!tls && start.length < Telegram.HEADER && !clientFinished && !expired) {
+            if (helloDeadline == 0) helloDeadline = now + HELLO_TIMEOUT_MS;
+            engine.wakeAt(helloDeadline);
+            return;
+        }
+        undecided = false;
+        helloDeadline = 0;
+        int datacenter = Telegram.datacenter(key.serverIp);
+        if (tls || start.length < Telegram.HEADER || datacenter == 0
+                || Telegram.framing(start) == 0) {
+            connect(now); // сайт или что-то незнакомое: подключаемся как обычно
+            return;
+        }
+        helloHandled = true; // маскировкой занимается TelegramBridge
+        channel = engine.telegram.open(key.serverIp, key.serverPort, datacenter);
+        selection = engine.register(channel, 0, this);
+        onConnected(now);
+    }
+
+    private byte[] queued() {
+        byte[] all = new byte[toServerBytes];
+        int len = 0;
+        for (byte[] chunk : toServer) {
+            System.arraycopy(chunk, 0, all, len, chunk.length);
+            len += chunk.length;
+        }
+        return all;
     }
 
     // ---- Пакеты от приложения ----
@@ -311,6 +363,10 @@ final class TcpConnection implements VpnEngine.Selectable {
     // ---- В сторону сервера ----
 
     private void flush(long now) throws IOException {
+        if (undecided) {
+            decide(now);
+            return;
+        }
         if (!connected || (!helloHandled && !handleHello(now)) || senderAt != 0) return;
         writeQueue();
         if (toServer.isEmpty() && clientFinished && !outputShut) {
@@ -338,12 +394,8 @@ final class TcpConnection implements VpnEngine.Selectable {
     /** Возвращает false, если нужно подождать остаток ClientHello. */
     private boolean handleHello(long now) throws IOException {
         if (toServerBytes == 0 && !clientFinished) return false;
-        byte[] start = new byte[toServerBytes];
-        int len = 0;
-        for (byte[] chunk : toServer) {
-            System.arraycopy(chunk, 0, start, len, chunk.length);
-            len += chunk.length;
-        }
+        byte[] start = queued();
+        int len = start.length;
         boolean tls = engine.config.desync != Desync.NONE && ClientHello.looksLikeTls(start, len);
         boolean complete = len >= ClientHello.recordLength(start, len);
         boolean expired = helloDeadline != 0 && now >= helloDeadline;

@@ -7,6 +7,8 @@ import java.util.Map;
 /**
  * Помнит, какой способ работает для сайта. Общий для всех поддоменов: у YouTube и Instagram серверов
  * с видео и фото тысячи, и подбирать способ для каждого заново было бы очень медленно.
+ *
+ * <p>Методы синхронизированы: кроме движка, памятью пользуются потоки {@link TelegramBridge}.
  */
 final class StrategyMemory {
     private static final int SIZE = 500;
@@ -64,7 +66,7 @@ final class StrategyMemory {
     }
 
     /** Заново читает сохранённое: при запуске и после смены сети. */
-    void reload() {
+    synchronized void reload() {
         bySite.clear();
         for (Map.Entry<String, Desync> saved : store.load().entrySet()) {
             int index = Arrays.asList(Desync.AUTO_ORDER).indexOf(saved.getValue());
@@ -84,7 +86,7 @@ final class StrategyMemory {
         return e;
     }
 
-    int startFor(String host) {
+    synchronized int startFor(String host) {
         Choice e = bySite.get(siteOf(host));
         return e == null ? 0 : e.index;
     }
@@ -93,7 +95,7 @@ final class StrategyMemory {
      * Способ не сработал. Возвращает следующий. Если параллельное соединение уже перешло дальше,
      * присоединяется к нему, а не перескакивает через способ.
      */
-    int failed(String host, int index) {
+    synchronized int failed(String host, int index) {
         Choice e = choiceFor(siteOf(host));
         if (e.index == index) {
             do {
@@ -107,7 +109,7 @@ final class StrategyMemory {
     }
 
     /** Сервер ответил. */
-    void worked(String host, int index) {
+    synchronized void worked(String host, int index) {
         String site = siteOf(host);
         Choice e = choiceFor(site);
         if (e.bad[index] || (e.worked && e.index == index)) return;
@@ -120,7 +122,7 @@ final class StrategyMemory {
     }
 
     /** Соединение передало столько данных, что заморозка его точно не коснулась. */
-    void proved(String host, int index) {
+    synchronized void proved(String host, int index) {
         worked(host, index);
         Choice e = choiceFor(siteOf(host));
         if (e.index != index) return;
@@ -133,7 +135,7 @@ final class StrategyMemory {
      *
      * @param certainty 2 — данные оборвались на полуслове, 1 — сервер просто молчит
      */
-    boolean stalled(String host, int index, int certainty) {
+    synchronized boolean stalled(String host, int index, int certainty) {
         Choice e = choiceFor(siteOf(host));
         if (e.index != index) return true; // от него уже отказались
         e.stalls += certainty;
@@ -143,7 +145,7 @@ final class StrategyMemory {
     }
 
     /** Способ получил ответ, но пользоваться им нельзя. */
-    void reject(String host, int index) {
+    synchronized void reject(String host, int index) {
         String site = siteOf(host);
         Choice e = choiceFor(site);
         e.bad[index] = true;

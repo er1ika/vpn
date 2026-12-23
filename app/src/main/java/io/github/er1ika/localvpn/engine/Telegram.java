@@ -1,0 +1,164 @@
+package io.github.er1ika.localvpn.engine;
+
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * Что нужно знать о Telegram, чтобы узнать его соединение и направить в нужный датацентр.
+ *
+ * <p>Поток начинается с 64 байтов, в которых лежит ключ AES-CTR ко всему остальному. Этот слой только
+ * делает данные похожими на шум; сама переписка под ним зашифрована ключом, которого у нас нет.
+ */
+final class Telegram {
+    static final int HEADER = 64;
+    private static final int KEY = 8;
+    private static final int IV = 40;
+    private static final int TAG = 56;
+    private static final int DATACENTER = 60;
+
+    static final byte ABRIDGED = (byte) 0xef;
+    static final byte INTERMEDIATE = (byte) 0xee;
+    static final byte PADDED = (byte) 0xdd;
+
+    /** Датацентр с медиа для аккаунтов без Premium. Своего веб-входа у него нет. */
+    static final int MEDIA_DATACENTER = 203;
+
+    /** https://core.telegram.org/resources/cidr.txt */
+    private static final String[] NETWORKS = {
+        "149.154.160.0/20", "91.108.4.0/22", "91.108.8.0/22", "91.108.12.0/22", "91.108.16.0/22",
+        "91.108.20.0/22", "91.108.56.0/22", "91.105.192.0/23", "185.76.151.0/24", "95.161.64.0/20",
+    };
+    /**
+     * В обычном соединении номер датацентра не указан: приложение просто подключается к его адресу.
+     * Отрицательный номер — адрес только для загрузки файлов. Первым в списке — основной адрес.
+     */
+    private static final String[][] DATACENTERS = {
+        {"1", "149.154.175.50", "149.154.175.51", "149.154.175.53", "149.154.175.54"},
+        {"-1", "149.154.175.52"},
+        {"2", "149.154.167.51", "149.154.167.41", "149.154.167.50", "149.154.167.220",
+            "95.161.76.100"},
+        {"-2", "149.154.167.151", "149.154.167.222", "149.154.167.223", "149.154.162.123"},
+        {"3", "149.154.175.100", "149.154.175.101"},
+        {"-3", "149.154.175.102"},
+        {"4", "149.154.167.91", "149.154.167.92"},
+        {"-4", "149.154.164.250", "149.154.166.120", "149.154.166.121", "149.154.167.118",
+            "149.154.165.111", "149.154.165.136"},
+        {"5", "149.154.171.5", "91.108.56.100", "91.108.56.101", "91.108.56.116", "91.108.56.126"},
+        {"-5", "91.108.56.102", "91.108.56.128", "91.108.56.147", "91.108.56.151"},
+        {"203", "91.105.192.100"},
+    };
+    private static final int[][] RANGES = new int[NETWORKS.length][];
+    private static final Map<Integer, Integer> BY_ADDRESS = new HashMap<>();
+    private static final Map<Integer, Integer> MAIN_ADDRESS = new HashMap<>();
+
+    static {
+        for (int i = 0; i < NETWORKS.length; i++) {
+            int slash = NETWORKS[i].indexOf('/');
+            int mask = -1 << (32 - Integer.parseInt(NETWORKS[i].substring(slash + 1)));
+            RANGES[i] = new int[] {EngineConfig.ipToInt(NETWORKS[i].substring(0, slash)), mask};
+        }
+        for (String[] row : DATACENTERS) {
+            int datacenter = Integer.parseInt(row[0]);
+            MAIN_ADDRESS.put(datacenter, EngineConfig.ipToInt(row[1]));
+            for (int i = 1; i < row.length; i++) {
+                BY_ADDRESS.put(EngineConfig.ipToInt(row[i]), datacenter);
+            }
+        }
+    }
+
+    private Telegram() {}
+
+    static boolean covers(int ip) {
+        for (int[] range : RANGES) if ((ip & range[1]) == range[0]) return true;
+        return false;
+    }
+
+    /** Номер датацентра; 0 — неизвестен. Угадывать нельзя: чужой датацентр не примет ключ. */
+    static int datacenter(int ip) {
+        Integer known = BY_ADDRESS.get(ip);
+        if (known != null) return known;
+        return (ip & -1 << 10) == EngineConfig.ipToInt("91.108.56.0") ? 5 : 0; // вся сеть — DC5
+    }
+
+    static int mainAddress(int datacenter) {
+        return MAIN_ADDRESS.get(datacenter);
+    }
+
+    /** Вид упаковки пакетов; 0 — это не начало соединения Telegram. */
+    static byte framing(byte[] header) {
+        byte[] open = decryptor(header, false).update(header, 0, HEADER);
+        byte tag = open[TAG];
+        for (int i = 1; i < 4; i++) if (open[TAG + i] != tag) return 0;
+        return tag == ABRIDGED || tag == INTERMEDIATE || tag == PADDED ? tag : 0;
+    }
+
+    /** Шифр направления к серверу (или от сервера: там ключ — те же байты в обратном порядке). */
+    static Cipher decryptor(byte[] header, boolean fromServer) {
+        byte[] secret = Arrays.copyOfRange(header, KEY, TAG);
+        if (fromServer) {
+            for (int i = 0; i < secret.length; i++) secret[i] = header[TAG - 1 - i];
+        }
+        try {
+            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(secret, 0, IV - KEY, "AES"),
+                    new IvParameterSpec(secret, IV - KEY, TAG - IV));
+            return cipher;
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e); // AES-CTR есть в каждой версии Android
+        }
+    }
+
+    /** Копия заголовка с указанным номером датацентра; ключ от этого не меняется. */
+    static byte[] withDatacenter(byte[] header, int datacenter) {
+        byte[] result = header.clone();
+        byte[] open = decryptor(header, false).update(header, 0, HEADER);
+        result[DATACENTER] ^= open[DATACENTER] ^ (byte) datacenter;
+        result[DATACENTER + 1] ^= open[DATACENTER + 1] ^ (byte) (datacenter >> 8);
+        return result;
+    }
+
+    // ---- Проверка связи ----
+
+    private static final byte[] REQ_PQ = {(byte) 0xf1, (byte) 0x8e, 0x7e, (byte) 0xbe};
+    private static final byte[] RES_PQ = {0x63, 0x24, 0x16, 0x05};
+    private static final int MESSAGE = 40;
+    /** Начало ответа: длина, нулевой ключ, номер, длина, код и повторённое случайное число. */
+    static final int REPLY = 1 + 20 + 4 + 16;
+
+    /** Начало нового соединения и запрос, на который датацентр отвечает без входа в аккаунт. */
+    static byte[] hello() {
+        SecureRandom random = new SecureRandom();
+        byte[] stream = new byte[HEADER + 1 + MESSAGE];
+        do {
+            random.nextBytes(stream);
+        } while (stream[0] == ABRIDGED || stream[0] == INTERMEDIATE || stream[0] == PADDED
+                || stream[0] == 0x16 || (stream[0] >= 'A' && stream[0] <= 'Z')
+                || Packets.readInt(stream, 4) == 0); // похоже на другой протокол
+        Arrays.fill(stream, TAG, DATACENTER, ABRIDGED);
+        int m = HEADER;
+        stream[m++] = MESSAGE / 4;
+        Arrays.fill(stream, m, m + 20, (byte) 0);
+        long id = System.currentTimeMillis() / 1000 << 32;
+        for (int i = 0; i < 8; i++) stream[m + 8 + i] = (byte) (id >> 8 * i);
+        stream[m + 16] = MESSAGE - 20;
+        System.arraycopy(REQ_PQ, 0, stream, m + 20, 4);
+        byte[] closed = decryptor(stream, false).update(stream); // в CTR это одно и то же действие
+        System.arraycopy(stream, 0, closed, 0, TAG);
+        return closed;
+    }
+
+    static boolean isReply(byte[] hello, byte[] reply) {
+        if (reply.length < REPLY) return false;
+        byte[] sent = decryptor(hello, false).update(hello);
+        byte[] open = decryptor(hello, true).update(reply);
+        for (int i = 0; i < 4; i++) if (open[21 + i] != RES_PQ[i]) return false;
+        for (int i = 0; i < 16; i++) if (open[25 + i] != sent[HEADER + 25 + i]) return false;
+        return true;
+    }
+}

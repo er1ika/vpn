@@ -21,6 +21,8 @@ import threading
 import time
 from pathlib import Path
 
+import mtproto
+
 HERE = Path(__file__).parent
 DIRECT = "198.51.100.1"  # сервер прямо в lv-phone: без медленного симулятора DPI
 CLONE_NEWNET = 0x40000000
@@ -63,18 +65,28 @@ def build_network():
     sh(f"ip -n lv-phone addr add {DIRECT}/32 dev lo")
     sh("ip -n lv-phone neigh add 10.9.0.1 lladdr 02:00:00:00:00:0b dev lv-a")
     sh("ip -n lv-phone route add 203.0.113.0/24 via 10.9.0.1")
+    sh("ip -n lv-phone route add 149.154.160.0/20 via 10.9.0.1")
+    sh("ip -n lv-phone route add 91.105.192.0/23 via 10.9.0.1")
     sh("ip -n lv-srv addr add 10.9.1.2/24 dev lv-d")
     sh("ip -n lv-srv neigh add 10.9.1.1 lladdr 02:00:00:00:00:0c dev lv-d")
     sh("ip -n lv-srv route add 10.9.0.0/24 via 10.9.1.1")
-    for last in (10, 11, 12, 13, 14, 15, 16, 53):
+    for last in (10, 11, 12, 13, 14, 15, 16, 17, 53):
         sh(f"ip -n lv-srv addr add 203.0.113.{last}/32 dev lo")
+    for ip in (*mtproto.DATACENTERS, "149.154.167.220", "149.154.167.99", "149.154.174.100",
+               "149.154.170.100"):
+        sh(f"ip -n lv-srv addr add {ip}/32 dev lo")
     os.makedirs("/etc/netns/lv-app", exist_ok=True)
     Path("/etc/netns/lv-app/resolv.conf").write_text("nameserver 10.111.222.2\n")
 
 
 def make_certificates(d, java):
     hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze")
-    names = ",".join(f"DNS:{h}.test" for h in hosts) + ",DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
+    source = (HERE.parents[1] / "app/src/main/java/io/github/er1ika/localvpn/engine/TelegramBridge.java"
+              ).read_text().split("SPARE_DOMAINS = {")[1].split("}")[0]
+    spare = ["".join(chr((ord(c) - 97 - len(name)) % 26 + 97) for c in name) + ".co.uk"
+             for name in re.findall('"(\\w+)"', source)]
+    names = ",".join(f"DNS:{h}.test" for h in hosts) + "".join(f",DNS:*.{d}" for d in spare)
+    names += ",DNS:t.me,DNS:*.web.telegram.org,DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
     sh(f"cd {d} && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lv-test "
        f"-addext 'subjectAltName={names}' -keyout server.key -out server.pem")
     keytool = Path(java).parent / "keytool"
@@ -83,12 +95,13 @@ def make_certificates(d, java):
 
 
 class Engine:
-    def __init__(self, args, certs, mode, block_quic=True, loss=0):
+    def __init__(self, args, certs, mode, block_quic=True, loss=0, telegram_spare=False):
         self.p = spawn(
             "lv-phone", args.java, "--enable-native-access=ALL-UNNAMED",
             "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED",
             "-Xmx256m", f"-Djavax.net.ssl.trustStore={certs}/trust.p12",
             "-Djavax.net.ssl.trustStorePassword=password", f"-Dloss={loss}",
+            f"-DtelegramSpare={str(telegram_spare).lower()}",
             "-cp", args.classes, "EngineHarness", "lv0", mode, str(block_quic).lower(),
             "https://203.0.113.53/dns-query")
         sh("ip -n lv-phone link set lv0 netns lv-app")
@@ -350,6 +363,43 @@ def network_change(engine):
     raise AssertionError("старое соединение осталось открытым")
 
 
+def telegram(ip, wanted, *requests, within=20):
+    """Приложение Telegram подключается к датацентру, ничего не зная о VPN."""
+    started = time.time()
+    with mtproto.Client(ip) as c:
+        expect(c.ask(*(requests or ((0, 0), (256, 1000)))), wanted)
+        expect(c.ask((0, 40)), wanted)
+    if time.time() - started > within:
+        raise AssertionError(f"слишком долго: {time.time() - started:.1f} с")
+
+
+def telegram_closed(ip):
+    try:
+        with mtproto.Client(ip, 30) as c:
+            name = c.ask((0, 0))
+    except (EOFError, ConnectionResetError):
+        return
+    raise AssertionError(f"неожиданно открылось: {name}")
+
+
+def telegram_checks(certs):
+    check("датацентр закрыт: идём через веб-вход",
+          lambda: telegram("149.154.167.51", "kws2.web.telegram.org"))
+    check("датацентр для файлов", lambda: telegram("149.154.165.111", "kws4-1.web.telegram.org"))
+    check("веб-вход режут по имени: способ подобран",
+          lambda: telegram("149.154.175.50", "kws1.web.telegram.org"))
+    check("повторно", lambda: telegram("149.154.175.50", "kws1.web.telegram.org", within=1))
+    check("веб-вход закрыт: идём напрямую", lambda: telegram("149.154.171.5", "direct"))
+    check("повторно", lambda: telegram("149.154.171.5", "direct", within=1))
+    check("веб-вход молчит: идём напрямую", lambda: telegram("149.154.175.100", "direct"))
+    check("датацентр без веб-входа закрыт", lambda: telegram_closed("91.105.192.100"))
+    check("сайт на адресе Telegram", lambda: expect(curl("t.me", certs), "hello t.me"))
+    check("загрузка 8 МБ", lambda: telegram(
+        "149.154.167.51", "kws2.web.telegram.org", *[(1 << 20, 0)] * 8))
+    check("отправка 8 МБ", lambda: telegram(
+        "149.154.167.51", "kws2.web.telegram.org", *[(0, 512 << 10)] * 16))
+
+
 def no_leaks(engine):
     time.sleep(1)
     expect(engine.stats()["connections"], "0")
@@ -449,6 +499,7 @@ def run_checks(args, certs):
         for host in ("www.instagram.com", "scontent-arn2-1.cdninstagram.com"):
             check(f"{host}: заблокированный адрес заменён",
                   lambda h=host: expect(curl(h, certs), f"hello {h}"))
+        telegram_checks(certs)
         check("заморозка после 16 КБ распознана", lambda: freeze(certs))
         check("закрытый порт сразу даёт отказ", refused)
         check("сервер говорит первым", banner)
@@ -467,6 +518,17 @@ def run_checks(args, certs):
               lambda: expect(curl("smart.test", certs, 1), "hello smart.test"))
         check("все соединения закрыты", lambda: no_leaks(engine))
         check("покой", lambda: idle_cpu(engine))
+
+    print("Способ выбран вручную и не подходит")
+    with Engine(args, certs, "NONE") as engine:
+        check("Telegram подбирает свой",
+              lambda: telegram("149.154.175.50", "kws1.web.telegram.org"))
+
+    print("Запасной путь Telegram")
+    with Engine(args, certs, "AUTO", telegram_spare=True) as engine:
+        check("датацентр без веб-входа", lambda: telegram("91.105.192.100", "spare 203"))
+        check("веб-вход закрыт", lambda: telegram("149.154.171.5", "spare 5"))
+        check("все соединения закрыты", lambda: no_leaks(engine))
 
     print("Потеря 2% пакетов в туннеле")
     with Engine(args, certs, "AUTO", loss=0.02) as engine:

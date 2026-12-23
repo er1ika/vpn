@@ -16,10 +16,13 @@ public final class EngineConfig {
     public final Desync desync;
     /** Отклонять UDP/443, чтобы приложения перешли с QUIC на TCP, где работает {@link Desync}. */
     public final boolean blockQuic;
+    /** Разрешены ли для Telegram чужие домены за Cloudflare, см. {@link TelegramBridge}. */
+    public final boolean telegramSpare;
 
-    public EngineConfig(Desync desync, boolean blockQuic) {
+    public EngineConfig(Desync desync, boolean blockQuic, boolean telegramSpare) {
         this.desync = desync;
         this.blockQuic = blockQuic;
+        this.telegramSpare = telegramSpare;
     }
 
     static int ipToInt(String literal) {

@@ -5,6 +5,7 @@ import io.github.er1ika.localvpn.engine.EngineConfig;
 import io.github.er1ika.localvpn.engine.SiteProbe;
 import io.github.er1ika.localvpn.engine.SocketControl;
 import io.github.er1ika.localvpn.engine.StrategyStore;
+import io.github.er1ika.localvpn.engine.TelegramProbe;
 import io.github.er1ika.localvpn.engine.TunDevice;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.io.File;
@@ -25,7 +26,8 @@ import java.util.Map;
  * Запускает настоящий движок VPN на Linux поверх интерфейса TUN. Нужны root и Java 22+.
  * Аргументы: имя интерфейса, способ (AUTO, NONE, SPLIT...), блокировать ли QUIC, адреса DoH.
  * Если вместо интерфейса стоит «probe», вместо движка проверяет сайты из второго аргумента
- * (через запятую) всеми способами, как кнопка в приложении.
+ * (через запятую) всеми способами, как кнопка в приложении. «telegram» показывает, какие входы
+ * Telegram отвечают в настоящем интернете; root для этого не нужен.
  */
 public final class EngineHarness {
     /** Доля пакетов к приложению, которые «теряются»: проверка повторной отправки. */
@@ -175,8 +177,17 @@ public final class EngineHarness {
             probe(args[1].split(","), args[2]);
             return;
         }
+        if (args[0].equals("telegram")) { // запускайте с -Dstdout.encoding=UTF-8
+            for (String line : TelegramProbe.report(new EngineConfig(null, true, true),
+                    new DohResolver("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"),
+                    new MemoryStore())) {
+                System.out.println(line);
+            }
+            System.exit(0);
+        }
         Desync desync = args[1].equals("AUTO") ? null : Desync.valueOf(args[1]);
-        EngineConfig config = new EngineConfig(desync, Boolean.parseBoolean(args[2]));
+        EngineConfig config = new EngineConfig(desync, Boolean.parseBoolean(args[2]),
+                Boolean.getBoolean("telegramSpare"));
         String[] dns = java.util.Arrays.copyOfRange(args, 3, args.length);
         VpnEngine engine = new VpnEngine(new LinuxTun(args[0]), config,
                 new AddressFinder(new DohResolver(dns), new DohResolver(dns)),

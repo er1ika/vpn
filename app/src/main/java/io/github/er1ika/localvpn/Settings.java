@@ -53,6 +53,7 @@ final class Settings {
     private static final String DNS = "dns";
     private static final String MODE = "mode";
     private static final String BLOCK_QUIC = "block_quic";
+    private static final String TELEGRAM_SPARE = "telegram_spare";
     private static final String EXCLUDED_APPS = "excluded_apps";
 
     private final SharedPreferences prefs;
@@ -83,6 +84,15 @@ final class Settings {
 
     void setBlockQuic(boolean value) {
         prefs.edit().putBoolean(BLOCK_QUIC, value).apply();
+    }
+
+    /** Выключено, пока пользователь не согласится: соединение увидят посторонние серверы. */
+    boolean telegramSpare() {
+        return prefs.getBoolean(TELEGRAM_SPARE, false);
+    }
+
+    void setTelegramSpare(boolean value) {
+        prefs.edit().putBoolean(TELEGRAM_SPARE, value).apply();
     }
 
     Set<String> excludedApps() {

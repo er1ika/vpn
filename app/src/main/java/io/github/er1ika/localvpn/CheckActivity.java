@@ -11,19 +11,25 @@ import android.widget.TextView;
 import android.widget.Toolbar;
 import io.github.er1ika.localvpn.engine.Desync;
 import io.github.er1ika.localvpn.engine.DnsResolver;
+import io.github.er1ika.localvpn.engine.EngineConfig;
 import io.github.er1ika.localvpn.engine.SiteProbe;
 import io.github.er1ika.localvpn.engine.SiteProbe.Result;
 import io.github.er1ika.localvpn.engine.SocketControl;
+import io.github.er1ika.localvpn.engine.TelegramProbe;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Проверяет известные сервисы всеми способами и запоминает подошедшие для текущей сети. */
 public final class CheckActivity extends Activity {
-    /** Сервис и страницы, без которых он не работает: сайт, видео, картинки. */
+    /**
+     * Сервис и страницы, без которых он не работает: сайт, видео, картинки. У Telegram страниц нет:
+     * его приложение подключается к датацентрам, а не к сайту.
+     */
     private enum Service {
         YOUTUBE("YouTube", "www.youtube.com/", "redirector.googlevideo.com/report_mapping?di=no",
                 "i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg"),
+        TELEGRAM("Telegram"),
         INSTAGRAM("Instagram", "www.instagram.com/", "i.instagram.com/",
                 "static.cdninstagram.com/"),
         DISCORD("Discord", "discord.com/", "cdn.discordapp.com/");
@@ -79,7 +85,10 @@ public final class CheckActivity extends Activity {
         SocketControl control = new AndroidSocket(this);
         for (Service service : Service.values()) {
             show(service, getString(R.string.check_running), R.color.text_secondary);
-            Thread t = new Thread(() -> check(service, resolver, control), "check");
+            Thread t = new Thread(() -> {
+                if (service == Service.TELEGRAM) checkTelegram(resolver, control);
+                else check(service, resolver, control);
+            }, "check");
             running.add(t);
             t.start();
         }
@@ -108,6 +117,27 @@ public final class CheckActivity extends Activity {
         finished(service, null, best);
     }
 
+    private void checkTelegram(DnsResolver resolver, SocketControl control) {
+        boolean spare = settings.telegramSpare();
+        EngineConfig config = new EngineConfig(null, true, spare);
+        int closed;
+        try {
+            closed = TelegramProbe.unreachable(config, resolver, control, store).size();
+        } catch (InterruptedException e) {
+            return; // экран закрыт
+        }
+        String text;
+        if (closed == 0) {
+            text = getString(R.string.telegram_ok);
+        } else {
+            text = (closed == TelegramProbe.total() ? getString(R.string.telegram_closed)
+                    : getString(R.string.telegram_partial, closed, TelegramProbe.total()))
+                    + " " + getString(spare ? R.string.telegram_spare_failed : R.string.telegram_try_spare);
+        }
+        finished(() -> show(Service.TELEGRAM, text,
+                closed == TelegramProbe.total() ? R.color.error : R.color.accent));
+    }
+
     private static Result checkPages(Service service, Desync method, DnsResolver resolver,
             SocketControl control) {
         for (String page : service.pages) {
@@ -123,12 +153,18 @@ public final class CheckActivity extends Activity {
         return Result.OK;
     }
 
-    private void finished(Service service, Desync method, Result result) {
+    private void finished(Runnable show) {
         Thread thread = Thread.currentThread();
         if (thread.isInterrupted()) return;
         runOnUiThread(() -> {
             running.remove(thread);
             button.setEnabled(running.isEmpty());
+            show.run();
+        });
+    }
+
+    private void finished(Service service, Desync method, Result result) {
+        finished(() -> {
             if (method == null) {
                 show(service, getString(explain(result)), R.color.error);
             } else {

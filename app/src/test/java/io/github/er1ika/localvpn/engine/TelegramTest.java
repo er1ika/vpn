@@ -1,0 +1,117 @@
+package io.github.er1ika.localvpn.engine;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import org.junit.Test;
+
+public class TelegramTest {
+    private static int ip(String literal) {
+        return EngineConfig.ipToInt(literal);
+    }
+
+    @Test
+    public void addresses() {
+        assertTrue(Telegram.covers(ip("149.154.167.51")));
+        assertTrue(Telegram.covers(ip("91.108.59.255")));
+        assertFalse(Telegram.covers(ip("149.154.176.1")));
+        assertFalse(Telegram.covers(ip("8.8.8.8")));
+        assertEquals(2, Telegram.datacenter(ip("149.154.167.51")));
+        assertEquals(-4, Telegram.datacenter(ip("149.154.164.250")));
+        assertEquals(5, Telegram.datacenter(ip("91.108.57.1")));
+        assertEquals(0, Telegram.datacenter(ip("149.154.167.99"))); // сайт, а не датацентр
+    }
+
+    @Test
+    public void header() {
+        byte[] hello = Telegram.hello();
+        assertEquals(Telegram.ABRIDGED, Telegram.framing(hello));
+        assertEquals(0, Telegram.framing(new byte[Telegram.HEADER]));
+
+        byte[] numbered = Telegram.withDatacenter(Arrays.copyOf(hello, Telegram.HEADER), -203);
+        byte[] open = Telegram.decryptor(numbered, false).update(numbered);
+        assertEquals(Telegram.ABRIDGED, Telegram.framing(numbered));
+        assertEquals(-203, (short) (open[60] & 0xff | open[61] << 8));
+        assertArrayEquals(Arrays.copyOf(hello, 60), Arrays.copyOf(numbered, 60));
+    }
+
+    /** Кадры не меняют данные, и каждый кончается не дальше границы пакета. */
+    private static void split(byte framing, int... payloads) {
+        byte[] header = Telegram.hello();
+        ByteArrayOutputStream plain = new ByteArrayOutputStream();
+        plain.write(new byte[Telegram.HEADER], 0, Telegram.HEADER);
+        List<Integer> ends = new ArrayList<>();
+        for (int size : payloads) {
+            int length = framing == Telegram.ABRIDGED ? size / 4 : size;
+            if (framing != Telegram.ABRIDGED) {
+                plain.write(length);
+                plain.write(length >> 8);
+                plain.write(length >> 16);
+                plain.write(length >> 24 | 0x80); // просьба о быстром подтверждении
+            } else if (length < 0x7f) {
+                plain.write(length | 0x80);
+            } else {
+                plain.write(0x7f);
+                plain.write(length);
+                plain.write(length >> 8);
+                plain.write(length >> 16);
+            }
+            byte[] payload = new byte[size];
+            Arrays.fill(payload, (byte) 0x55);
+            plain.write(payload, 0, size);
+            ends.add(plain.size() - Telegram.HEADER);
+        }
+        byte[] closed = Telegram.decryptor(header, false).update(plain.toByteArray());
+        byte[] stream = Arrays.copyOfRange(closed, Telegram.HEADER, closed.length);
+
+        PacketSplitter splitter = new PacketSplitter(header, framing);
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        List<Integer> cuts = new ArrayList<>();
+        Random random = new Random(1);
+        for (int p = 0; p < stream.length; ) {
+            int n = Math.min(stream.length - p, 1 + random.nextInt(random.nextBoolean() ? 3 : 20000));
+            splitter.accept(stream, p, n, (data, length) -> {
+                result.write(data, 0, length);
+                cuts.add(result.size());
+            });
+            p += n;
+        }
+        assertArrayEquals(stream, result.toByteArray());
+        assertTrue(cuts.containsAll(ends));
+    }
+
+    @Test
+    public void packets() {
+        split(Telegram.ABRIDGED, 40, 4, 126 * 4, 127 * 4, 200_000, 8);
+        split(Telegram.INTERMEDIATE, 40, 1, 32 * 1024 - 4, 32 * 1024, 200_001, 8);
+        split(Telegram.PADDED, 41, 77);
+    }
+
+    @Test
+    public void spareRoutesNeedPermission() {
+        for (boolean spare : new boolean[] {false, true}) {
+            TelegramBridge bridge = new TelegramBridge(new EngineConfig(null, true, spare),
+                    query -> null, null, new StrategyMemory(new StrategyStore() {
+                        @Override
+                        public Map<String, Desync> load() {
+                            return new java.util.HashMap<>();
+                        }
+
+                        @Override
+                        public void save(String site, Desync desync) {}
+                    }));
+            List<TelegramBridge.Route> routes = bridge.routes(ip("149.154.167.51"), 443, -2);
+            assertEquals(spare ? 5 : 2, routes.size());
+            assertEquals("kws2-1.web.telegram.org", routes.get(0).host);
+            assertEquals(null, routes.get(routes.size() - 1).host);
+        }
+    }
+}

@@ -23,6 +23,12 @@ jobs:
             tools/linux-test/EngineHarness.java
           sudo python3 tools/linux-test/run.py --java "$JAVA_HOME/bin/java" \
             --classes "$RUNNER_TEMP/classes"
+      - name: Какие входы в Telegram отвечают на самом деле
+        continue-on-error: true # чужие серверы не должны ломать сборку
+        run: |
+          java --enable-native-access=ALL-UNNAMED -Dstdout.encoding=UTF-8 \
+            -cp "$RUNNER_TEMP/classes" EngineHarness telegram | tee telegram.txt
+          python3 -c 'print("::notice title=Входы в Telegram::" + open("telegram.txt").read().replace("\n", "%0A"))'
 
   apk:
     name: APK
@@ -66,11 +72,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: local-vpn
-      - name: Собрать клиент HTTPS для эмулятора
+      - name: Собрать клиенты HTTPS и Telegram для эмулятора
         run: |
-          javac --release 8 -encoding UTF-8 -d check tools/android-test/HttpsCheck.java
+          javac --release 11 -encoding UTF-8 -d check -sourcepath app/src/main/java \
+            tools/android-test/*.java
+          jar cf classes.jar -C check .
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/d8" \
-            --min-api 26 --output check.jar check/HttpsCheck.class
+            --min-api 26 --output check.jar classes.jar
       - name: Разрешить аппаратное ускорение эмулятора
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \

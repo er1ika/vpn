@@ -117,7 +117,8 @@ public final class LocalVpnService extends VpnService {
         if (descriptor == null) throw new IOException(getString(R.string.error_no_permission));
         AndroidTun tun = new AndroidTun(descriptor);
         VpnEngine next = new VpnEngine(tun,
-                new EngineConfig(settings.mode().desync, settings.blockQuic()),
+                new EngineConfig(settings.mode().desync, settings.blockQuic(),
+                        settings.telegramSpare()),
                 resolver(settings.dns(), connectivity, () -> network), new AndroidSocket(this),
                 new MethodStore(this), this::onTunnelLost);
         // Новый туннель уже заменил старый, поэтому при смене настроек трафик не идёт мимо VPN.

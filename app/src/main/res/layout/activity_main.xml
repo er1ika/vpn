@@ -117,6 +117,34 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/telegram_row"
+                style="@style/Row"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="16dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/RowTitle"
+                        android:text="@string/telegram_title" />
+
+                    <TextView
+                        style="@style/RowSummary"
+                        android:text="@string/telegram_summary" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/telegram_switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/telegram_title" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/apps_row"
                 style="@style/Row">
 
