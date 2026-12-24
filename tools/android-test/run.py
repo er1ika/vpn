@@ -330,25 +330,26 @@ def main():
         print(f"::notice title=Скрытый API::{hidden[0]}")
 
 
-try:
-    main()
-except Exception as e:
-    shots.mkdir(parents=True, exist_ok=True)
-    screenshot("failure")
-    log = adb("logcat", "-d", check=False)
-    (shots / "logcat.txt").write_text(log)
-    last["texts"] = re.findall(r'(?:text|content-desc)="([^"]+)"', screen())
-    last["focus"] = shell("dumpsys window | grep mCurrentFocus", check=False)
-    important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
-    print("\n".join(important))
-    # Аннотация видна на странице запуска без открытия журнала.
-    # Как система обошлась с приложением: убила, перезапустила или отказалась.
-    fate = [x for x in log.splitlines() if PACKAGE in x and re.search(
-        r"ActivityManager|ActivityTaskManager|am_|Vpn|libc|DEBUG|lowmemorykiller|Zygote", x)][-40:]
-    pid = shell(f"pidof {PACKAGE}", check=False)
-    native = adb("logcat", "-d", "-b", "crash", check=False)[-5000:]
-    message = "\n".join([f"{type(e).__name__}: {e}", *important, f"pid: {pid}, {tunnel_name()}",
-                         *fate, native, str(last)])
-    message = message.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-    print(f"::error title=Проверка на Android::{message}")
-    sys.exit(1)
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        shots.mkdir(parents=True, exist_ok=True)
+        screenshot("failure")
+        log = adb("logcat", "-d", check=False)
+        (shots / "logcat.txt").write_text(log)
+        last["texts"] = re.findall(r'(?:text|content-desc)="([^"]+)"', screen())
+        last["focus"] = shell("dumpsys window | grep mCurrentFocus", check=False)
+        important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
+        print("\n".join(important))
+        # Аннотация видна на странице запуска без открытия журнала.
+        # Как система обошлась с приложением: убила, перезапустила или отказалась.
+        fate = [x for x in log.splitlines() if PACKAGE in x and re.search(
+            r"ActivityManager|ActivityTaskManager|am_|Vpn|libc|DEBUG|lowmemorykiller|Zygote", x)][-40:]
+        pid = shell(f"pidof {PACKAGE}", check=False)
+        native = adb("logcat", "-d", "-b", "crash", check=False)[-5000:]
+        message = "\n".join([f"{type(e).__name__}: {e}", *important, f"pid: {pid}, {tunnel_name()}",
+                             *fate, native, str(last)])
+        message = message.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        print(f"::error title=Проверка на Android::{message}")
+        sys.exit(1)
