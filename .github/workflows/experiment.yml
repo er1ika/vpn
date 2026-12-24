@@ -1,0 +1,10 @@
+name: Временная проверка
+on: {push: {branches: [arena/4471bcec-vpn]}}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    strategy: {fail-fast: false, matrix: {what: [config, fronts, spares, hosts, geo]}}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q telethon cryptography
+      - run: timeout 900 python tools/experiment/probe.py ${{ matrix.what }} tools/experiment/d.txt tools/experiment/h.txt
