@@ -69,7 +69,7 @@ public final class TelegramProbe {
         }
     }
 
-    /** Отчёт обо всех путях по отдельности, для разработки. */
+    /** Отчёт о путях каждого вида, для разработки. */
     public static List<String> report(EngineConfig config, DnsResolver resolver,
             StrategyStore store) {
         List<String> lines = new ArrayList<>();
@@ -78,7 +78,9 @@ public final class TelegramProbe {
                     new StrategyMemory(store));
             List<TelegramBridge.Route> routes = new ArrayList<>();
             bridge.plan(dc, 0, routes, new ArrayList<>());
+            java.util.Set<TelegramBridge.Kind> kinds = new java.util.HashSet<>();
             for (TelegramBridge.Route route : routes) {
+                if (!kinds.add(route.kind)) continue; // иначе отчёт идёт четверть часа
                 long started = VpnEngine.now();
                 lines.add("DC" + dc + " " + route + ": " + describe(bridge.probe(route, r -> {}))
                         + ", мс: " + (VpnEngine.now() - started));

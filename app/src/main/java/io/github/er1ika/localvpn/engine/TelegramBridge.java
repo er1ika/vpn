@@ -312,9 +312,7 @@ final class TelegramBridge {
     private final Semaphore searching = new Semaphore(PARALLEL_SEARCHES);
 
     private static Thread thread(Runnable task) {
-        Thread t = new Thread(task, "telegram");
-        t.setDaemon(true);
-        return t;
+        return Threads.create(task, "telegram");
     }
 
     TelegramBridge(EngineConfig config, DnsResolver resolver, SocketControl control,
@@ -770,7 +768,7 @@ final class TelegramBridge {
                 TelegramLink link = null;
                 try {
                     link = open(route, target);
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
                     // Обойдёмся: о сбоях пути сообщат настоящие соединения.
                 }
                 keep(key, route, link);

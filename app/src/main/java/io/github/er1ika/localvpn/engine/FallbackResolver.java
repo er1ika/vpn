@@ -44,18 +44,16 @@ public final class FallbackResolver implements DnsResolver {
 
     /** Проверяет в стороне, чтобы приложение не ждало. */
     private void check(byte[] query) {
-        Thread t = new Thread(() -> {
+        Threads.create(() -> {
             try {
                 main.resolve(query);
                 down = false;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 retryAt = VpnEngine.now() + RETRY_MS;
             } finally {
                 checking.set(false);
             }
-        }, "dns-check");
-        t.setDaemon(true);
-        t.start();
+        }, "dns-check").start();
     }
 
     @Override

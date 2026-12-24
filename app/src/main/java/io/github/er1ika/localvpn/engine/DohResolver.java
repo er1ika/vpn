@@ -34,11 +34,8 @@ public final class DohResolver implements DnsResolver {
     private final String[] urls;
     /** С какого адреса начинать: последний, который ответил. */
     private volatile int preferred;
-    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
-        Thread t = new Thread(task, "doh");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService workers = Executors.newCachedThreadPool(
+            task -> Threads.create(task, "doh"));
 
     public DohResolver(String... urls) {
         this(DEADLINE_MS, urls);

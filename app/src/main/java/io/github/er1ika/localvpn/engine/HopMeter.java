@@ -47,7 +47,7 @@ final class HopMeter {
     void measure(int ip, int port, long connectTime) {
         int network = ip >>> 8;
         if (control == null || known.containsKey(network) || !measuring.add(network)) return;
-        Thread t = new Thread(() -> {
+        Threads.create(() -> {
             try {
                 int nearest = nearest(ip, port,
                         Math.max(MIN_WAIT_MS, Math.min(MAX_WAIT_MS, 3 * connectTime + 200)));
@@ -58,9 +58,7 @@ final class HopMeter {
             } finally {
                 measuring.remove(network);
             }
-        }, "hops");
-        t.setDaemon(true);
-        t.start();
+        }, "hops").start();
     }
 
     /** Наименьший TTL, с которым сервер отвечает. */

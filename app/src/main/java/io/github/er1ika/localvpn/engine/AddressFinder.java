@@ -124,11 +124,8 @@ public final class AddressFinder implements DnsResolver {
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
-    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
-        Thread t = new Thread(task, "address");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService workers = Executors.newCachedThreadPool(
+            task -> Threads.create(task, "address"));
 
     public AddressFinder(DnsResolver resolver, Relays relays) {
         this(resolver, new DohResolver("https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query"),

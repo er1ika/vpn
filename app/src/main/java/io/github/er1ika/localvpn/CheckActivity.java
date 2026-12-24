@@ -16,6 +16,7 @@ import io.github.er1ika.localvpn.engine.SiteProbe;
 import io.github.er1ika.localvpn.engine.SiteProbe.Result;
 import io.github.er1ika.localvpn.engine.SocketControl;
 import io.github.er1ika.localvpn.engine.TelegramProbe;
+import io.github.er1ika.localvpn.engine.Threads;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -89,9 +90,14 @@ public final class CheckActivity extends Activity {
         SocketControl control = new AndroidSocket(this);
         for (Service service : Service.values()) {
             show(service, getString(R.string.check_running), R.color.text_secondary);
-            Thread t = new Thread(() -> {
-                if (service == Service.TELEGRAM) checkTelegram(resolver, control);
-                else check(service, resolver, control);
+            Thread t = Threads.create(() -> {
+                try {
+                    if (service == Service.TELEGRAM) checkTelegram(resolver, control);
+                    else check(service, resolver, control);
+                } catch (RuntimeException e) {
+                    finished(service, null, Result.NO_ANSWER);
+                    throw e; // запишется в журнал
+                }
             }, "check");
             running.add(t);
             t.start();

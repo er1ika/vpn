@@ -319,7 +319,7 @@ def main():
 
     crashes = adb("logcat", "-d", "-b", "crash")
     if PACKAGE in crashes:
-        raise AssertionError(crashes)
+        raise AssertionError("приложение падало: " + crashes[:6000])
     hidden = [x for x in adb("logcat", "-d").splitlines() if "getFileDescriptor$" in x]
     if hidden:
         print(f"::notice title=Скрытый API::{hidden[0]}")
@@ -337,6 +337,7 @@ except Exception as e:
     important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
     print("\n".join(important))
     # Аннотация видна на странице запуска без открытия журнала.
-    message = "%0A".join([f"{type(e).__name__}: {e}"[:1500], str(last), *important])
+    message = "\n".join([f"{type(e).__name__}: {e}", str(last), *important])
+    message = message.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
     print(f"::error title=Проверка на Android::{message}")
     sys.exit(1)
