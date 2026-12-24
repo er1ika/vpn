@@ -30,16 +30,26 @@ final class TlsClient extends Wire {
     private boolean ended;
 
     TlsClient(SocketChannel channel, Selector selector, String host) throws IOException {
+        this(channel, selector, host, null);
+    }
+
+    /**
+     * @param front имя для ClientHello вместо настоящего. Сертификат тогда проверяется без имени,
+     *     поэтому годится только для того, что зашифровано и само
+     */
+    TlsClient(SocketChannel channel, Selector selector, String host, String front)
+            throws IOException {
         super(channel, selector);
         try {
-            tls = SSLContext.getDefault().createSSLEngine(host, 443);
+            // Имя здесь — ещё и ключ к прежним сессиям, а продолженная сессия называет своё имя.
+            tls = SSLContext.getDefault().createSSLEngine(front == null ? host : front, 443);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IOException(e);
         }
         tls.setUseClientMode(true);
         SSLParameters parameters = tls.getSSLParameters();
-        parameters.setEndpointIdentificationAlgorithm("HTTPS");
-        parameters.setServerNames(Arrays.asList(new SNIHostName(host)));
+        if (front == null) parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        parameters.setServerNames(Arrays.asList(new SNIHostName(front == null ? host : front)));
         tls.setSSLParameters(parameters);
         int packet = Math.max(32768, tls.getSession().getPacketBufferSize());
         incoming = ByteBuffer.allocate(packet);

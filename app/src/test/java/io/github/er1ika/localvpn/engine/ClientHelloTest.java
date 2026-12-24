@@ -83,7 +83,8 @@ public class ClientHelloTest {
         assertArrayEquals(new byte[] {9, 9, 9, 9, 9, 9, 9}, Arrays.copyOfRange(sent, p, sent.length));
     }
 
-    /** Каждый способ должен доставить серверу те же байты и нигде не показать имя целиком. */
+    /** Каждый способ должен доставить серверу те же байты и нигде не показать имя целиком. Исключение —
+     * LATE_URGENT: он прячет не имя, а начало потока, которое приходит последним. */
     @Test
     public void everyMethodKeepsMessageAndHidesHost() throws Exception {
         byte[] hello = realHello("www.example.com");
@@ -91,7 +92,8 @@ public class ClientHelloTest {
         for (Desync desync : Desync.AUTO_ORDER) {
             ByteArrayOutputStream sent = new ByteArrayOutputStream();
             for (Desync.Step step : desync.plan(hello, parsed)) {
-                assertFalse(desync.name(), contains(step.data, "www.example.com"));
+                assertTrue(desync.name(), desync == Desync.NONE || desync == Desync.LATE_URGENT
+                        || !contains(step.data, "www.example.com"));
                 if (step.fake != null) assertEquals(step.data.length, step.fake.length);
                 sent.write(step.data);
             }

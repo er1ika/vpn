@@ -8,4 +8,7 @@ public interface DnsResolver {
 
     /** Телефон сменил сеть: всё, что узнали о прежней, больше не верно. */
     default void reset() {}
+
+    /** Адрес из ответа оказался закрыт: пока не выдавать его. */
+    default void avoid(int address) {}
 }

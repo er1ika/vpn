@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -78,7 +79,7 @@ def build_network():
     sh("ip -n lv-srv addr add 10.9.1.2/24 dev lv-d")
     sh("ip -n lv-srv neigh add 10.9.1.1 lladdr 02:00:00:00:00:0c dev lv-d")
     sh("ip -n lv-srv route add 10.9.0.0/24 via 10.9.1.1")
-    for last in (10, 11, 12, 13, 14, 15, 16, 17, 53):
+    for last in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 53):
         sh(f"ip -n lv-srv addr add 203.0.113.{last}/32 dev lo")
     for ip in (*mtproto.DATACENTERS, "149.154.167.220", "149.154.167.99", "149.154.174.100",
                "149.154.170.100"):
@@ -88,13 +89,13 @@ def build_network():
 
 
 def make_certificates(d, java):
-    hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze")
+    hosts = ("plain", "basic", "record", "strong", "dead", "smart", "freeze", "again")
     source = (HERE.parents[1] / "app/src/main/java/io/github/er1ika/localvpn/engine/TelegramBridge.java"
               ).read_text().split("SPARE_DOMAINS = {")[1].split("}")[0]
     spare = ["".join(chr((ord(c) - 97 - len(name)) % 26 + 97) for c in name) + ".co.uk"
              for name in re.findall('"(\\w+)"', source)]
     names = ",".join(f"DNS:{h}.test" for h in hosts) + "".join(f",DNS:*.{d}" for d in spare)
-    names += ",DNS:t.me,DNS:*.web.telegram.org,DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
+    names += ",DNS:t.me,DNS:*.web.telegram.org,DNS:www.youtube.com,DNS:i.ytimg.com,DNS:*.googlevideo.com,DNS:www.instagram.com,DNS:*.cdninstagram.com,IP:203.0.113.53"
     sh(f"cd {d} && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lv-test "
        f"-addext 'subjectAltName={names}' -keyout server.key -out server.pem")
     keytool = Path(java).parent / "keytool"
@@ -172,6 +173,35 @@ def freeze(certs):
         raise AssertionError(f"заморозка не сработала: {size}")
     # После обрыва браузер подключается заново — и попадает на следующий способ.
     expect(curl_large("freeze.test", certs), 300000)
+
+
+def closed_video(certs):
+    """Видеосервер закрыт целиком: плеер должен быстро узнать об этом и перейти к другому."""
+    closed, spare = "rr1---sn-closed.googlevideo.com", "rr2---sn-open.googlevideo.com"
+    expect(curl("www.youtube.com", certs), "hello www.youtube.com")
+    expect(curl(spare, certs), "hello " + spare)
+    stop = threading.Event()
+
+    def others():
+        while not stop.wait(0.3):
+            curl("plain.test", certs)
+
+    background = threading.Thread(target=others)
+    background.start()
+    try:
+        started = time.time()
+        first = curl(closed, certs)
+        if first not in ("curl 35", "curl 56"):
+            raise AssertionError(f"ожидался обрыв, получено {first!r}")
+        took = time.time() - started
+        if took > 6:
+            raise AssertionError(f"слишком долго: {took:.1f} с")
+    finally:
+        stop.set()
+        background.join()
+    expect(curl(closed, certs, 1), "curl 7")  # теперь отказ сразу
+    expect(curl(spare, certs, 1), "hello " + spare)  # а способ для остальных не испорчен
+    return f"отказ через {took:.1f} с, потом сразу"
 
 
 def probe(args, certs):
@@ -390,6 +420,32 @@ def telegram_closed(ip):
     raise AssertionError(f"неожиданно открылось: {name}")
 
 
+def telegram_dies(dpi):
+    """Соединение молча умерло. Приложение должно узнать об этом быстро и подключиться заново."""
+    with mtproto.Client("149.154.167.51") as c:
+        c.ask((0, 0))
+        dpi.send_signal(signal.SIGUSR1)
+        time.sleep(0.5)
+        started = time.time()
+        try:
+            c.ask((0, 0))
+        except (EOFError, ConnectionError):
+            pass
+        else:
+            raise AssertionError("соединение не умерло")
+        noticed = time.time() - started
+    started = time.time()
+    telegram("149.154.167.51", "kws2.web.telegram.org", within=12)
+    return f"замечено за {noticed:.1f} с, новое открылось за {time.time() - started:.1f} с"
+
+
+def telegram_frozen():
+    """Веб-вход обрывается после 16 КБ: нужно не только ответить, но и найти путь без обрывов."""
+    telegram("149.154.167.51", "kws2.web.telegram.org")  # маленькие сообщения идут сразу
+    time.sleep(6)
+    telegram("149.154.167.51", "kws2.web.telegram.org", *[(1 << 20, 0)] * 2, within=3)
+
+
 def new_connections(seconds):
     """Считает соединения, которые телефон открывает в сеть, по адресам. Возвращает функцию."""
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
@@ -503,7 +559,12 @@ def main():
         spawn("lv-phone", sys.executable, str(HERE / "servers.py"), certs, "direct")
         dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c")
         enter_namespace("/run/netns/lv-app")
-        run_checks(args, certs)
+        run_checks(args, certs, dpi)
+        dpi.kill()
+        dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "frozen")
+        print("Веб-вход Telegram обрывается после 16 КБ")
+        with Engine(args, certs, "AUTO"):
+            check("найден путь без обрывов", telegram_frozen)
         dpi.kill()
         spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "closed")
         print("Telegram закрыт полностью")
@@ -517,7 +578,7 @@ def main():
     sys.exit(bool(failures))
 
 
-def run_checks(args, certs):
+def run_checks(args, certs, dpi):
     def site(host, works=True, timeout=25):
         name = f"{host}.test {'открывается' if works else 'заблокирован'}"
 
@@ -556,6 +617,20 @@ def run_checks(args, certs):
               lambda: expect(curl_large("smart.test", certs), 300000))
     with Engine(args, certs, "URGENT"):
         site("record")
+    with Engine(args, certs, "URGENT_RECORD"):
+        site("plain")
+        site("strong")
+    with Engine(args, certs, "LATE_URGENT"):
+        site("plain")
+        site("strong")
+        check("загрузка после опоздания",
+              lambda: expect(curl_large("strong.test", certs), 300000))
+    with Engine(args, certs, "URGENT_PIECES"):
+        site("plain")
+        site("basic")
+    with Engine(args, certs, "MIXED_DISORDER"):
+        site("plain")
+        site("strong")
     check("проверка сайтов кнопкой", lambda: probe(args, certs))
 
     print("Автоматический режим")
@@ -570,7 +645,16 @@ def run_checks(args, certs):
         for host in ("www.instagram.com", "scontent-arn2-1.cdninstagram.com"):
             check(f"{host}: заблокированный адрес заменён",
                   lambda h=host: expect(curl(h, certs), f"hello {h}"))
+        check("i.ytimg.com: мёртвые адреса убраны из ответа", lambda: expect(
+            [socket.inet_ntoa(a) for a in re.findall(rb"\0\x04(....)", dns("i.ytimg.com", 1)[2],
+                                                     re.S)], ["203.0.113.10"]))
+        check("i.ytimg.com открывается сразу",
+              lambda: expect(curl("i.ytimg.com", certs, 1), "hello i.ytimg.com"))
+        check("сервер просит повторить ClientHello: имя скрыто и во второй раз",
+              lambda: expect(curl("again.test", certs), "hello again.test"))
+        check("видеосервер закрыт", lambda: closed_video(certs))
         telegram_checks(certs)
+        check("соединение с Telegram умерло молча", lambda: telegram_dies(dpi))
         check("заморозка после 16 КБ распознана", lambda: freeze(certs))
         check("закрытый порт сразу даёт отказ", refused)
         check("сервер говорит первым", banner)

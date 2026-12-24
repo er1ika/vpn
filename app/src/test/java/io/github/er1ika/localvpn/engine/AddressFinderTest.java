@@ -10,11 +10,13 @@ import org.junit.Test;
 
 public class AddressFinderTest {
     @Test
-    public void coversOnlyMeta() {
+    public void coversOnlyInterchangeableServers() {
         assertTrue(AddressFinder.covers("instagram.com"));
         assertTrue(AddressFinder.covers("scontent-arn2-1.cdninstagram.com"));
         assertFalse(AddressFinder.covers("notinstagram.com"));
-        assertFalse(AddressFinder.covers("www.youtube.com"));
+        assertTrue(AddressFinder.covers("i.ytimg.com"));
+        assertFalse(AddressFinder.covers("rr1---sn-abc.googlevideo.com"));
+        assertFalse(AddressFinder.covers("maps.googleapis.com"));
     }
 
     @Test
@@ -39,7 +41,8 @@ public class AddressFinderTest {
     public void messages() {
         byte[] query = DnsMessage.query("Example.com");
         assertEquals("example.com", DnsMessage.addressQuestion(query));
-        byte[] answer = DnsMessage.answer(query, new byte[] {1, 2, 3, 4}, 300);
+        byte[] answer = DnsMessage.answer(query,
+                java.util.Collections.singletonList(new byte[] {1, 2, 3, 4}), 300);
         assertArrayEquals(new byte[] {1, 2, 3, 4}, DnsMessage.addresses(answer).get(0));
         assertEquals(300, Packets.readInt(answer, DnsMessage.ttlOffsets(answer)[0]));
 

@@ -132,9 +132,24 @@ public final class EngineHarness {
 
         @Override
         public void setTtl(SocketChannel channel, int ttl) throws IOException {
+            set(channel, 0, 2, ttl);
+        }
+
+        @Override
+        public void detectLoss(SocketChannel channel, int idleSeconds, int timeoutMs)
+                throws IOException {
+            set(channel, 1, 9, 1); // SO_KEEPALIVE
+            set(channel, 6, 4, idleSeconds); // TCP_KEEPIDLE
+            set(channel, 6, 5, 5); // TCP_KEEPINTVL
+            set(channel, 6, 18, timeoutMs); // TCP_USER_TIMEOUT
+        }
+
+        private void set(SocketChannel channel, int level, int option, int value)
+                throws IOException {
             try (Arena arena = Arena.ofConfined()) {
                 int fd = descriptor(channel);
-                int result = (int) setsockopt.invokeExact(fd, 0, 2, arena.allocateFrom(INT, ttl), 4);
+                int result = (int) setsockopt.invokeExact(fd, level, option,
+                        arena.allocateFrom(INT, value), 4);
                 if (result != 0) throw new IOException("setsockopt");
             } catch (IOException e) {
                 throw e;

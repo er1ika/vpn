@@ -67,6 +67,11 @@ final class UdpSession implements VpnEngine.Selectable {
         }
     }
 
+    @Override
+    public void abort() {
+        engine.closeUdp(this);
+    }
+
     int clientIp() {
         return clientIp;
     }

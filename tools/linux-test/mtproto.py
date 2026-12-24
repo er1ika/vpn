@@ -77,6 +77,9 @@ class Datacenter:
                 raise ValueError("два пакета в одном кадре")
             request = content(packet)
             if request[20:24] == REQ_PQ:  # настоящий запрос: им приложение проверяет путь
+                # Как настоящий: на вопросы, пришедшие сразу за предыдущим, не отвечает.
+                if answers:
+                    continue
                 reply = RES_PQ + request[24:40] + bytes(44)
                 answers.append(self.encrypt(pack(bytes(16) + struct.pack("<I", len(reply)) + reply)))
                 continue
@@ -143,8 +146,10 @@ def serve_websocket(handler):
     try:
         while True:
             first, data = read_frame(handler.rfile)
-            if first == 0x8A:
-                ponged = data == b"ping"
+            if first == 0x8A and data == b"ping" and not ponged:
+                ponged = True
+            elif first in (0x89, 0x8A):  # настоящий вход обрывает соединение на служебном кадре
+                return
             elif first != 0x82:
                 raise ValueError("вид кадра")
             else:

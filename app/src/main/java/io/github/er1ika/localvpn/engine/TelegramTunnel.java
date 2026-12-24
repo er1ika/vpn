@@ -14,6 +14,10 @@ final class TelegramTunnel {
     private static final long CUT_TIMEOUT_MS = 6_000;
     /** Если приложение ушло, прождав столько без ответа, виноват, скорее всего, путь. */
     private static final long SILENCE_MS = 5_000;
+    /** Столько ждём первого ответа, пока запрос ещё можно повторить другим соединением. */
+    private static final long FIRST_ANSWER_MS = 6_000;
+    /** Кроме больших запросов: их сервер мог ещё не получить целиком. */
+    private static final int LARGE_UPLOAD = 32 * 1024;
     private static final int ATTEMPTS = 4;
     private static final int PROVED_BYTES = 64 * 1024;
     /** Больше этого для повторной отправки не храним. */
@@ -37,18 +41,20 @@ final class TelegramTunnel {
             SelectionKey key = app.register(selector, SelectionKey.OP_READ);
             while (replay.size() < Telegram.HEADER) {
                 selector.selectedKeys().clear();
-                if (selector.select(START_TIMEOUT_MS) == 0 || !readApp(null)) return;
+                if (selector.select(START_TIMEOUT_MS) == 0 || readApp(null) < 0) return;
             }
+            TelegramBridge.Route failed = null;
             for (int i = 0; i < ATTEMPTS && replay != null; i++) {
-                TelegramBridge.Route route = waitForRoute(selector, key);
+                TelegramBridge.Route route = waitForRoute(selector, key, failed);
                 if (route == null) return;
                 key.interestOps(0);
-                try (TelegramLink link = bridge.connect(route, target, selector)) {
-                    if (pump(route, link, selector, key)) return;
+                try (TelegramLink link = bridge.connect(route, target)) {
+                    if (pump(route, link)) return;
                 } catch (IOException e) {
                     // Путь закрыт или оборвался. Если ответа ещё не было, пробуем снова.
                 }
                 bridge.failed(route, 2);
+                failed = route;
             }
         } catch (IOException | RuntimeException e) {
             // Закрываем соединение: приложение откроет новое.
@@ -61,37 +67,38 @@ final class TelegramTunnel {
      * Ждёт, пока путь найдётся, сколько бы ни ждало приложение: если закрыть соединение сразу, оно
      * тут же откроет новое. Возвращает null, если приложение ушло.
      */
-    private TelegramBridge.Route waitForRoute(Selector selector, SelectionKey key)
-            throws IOException {
+    private TelegramBridge.Route waitForRoute(Selector selector, SelectionKey key,
+            TelegramBridge.Route failed) throws IOException {
         while (true) {
-            TelegramBridge.Route route = bridge.route(target.datacenter);
+            TelegramBridge.Route route = bridge.route(target.datacenter, failed);
             if (route != null) return route;
             // Лишнее не читаем: пусть подождёт в сокете.
             key.interestOps(SelectionKey.OP_READ);
             selector.selectedKeys().clear();
             if (selector.select(CHECK_ROUTE_MS) > 0
-                    && (!readApp(null) || replay.size() > MAX_REPLAY)) {
+                    && (readApp(null) < 0 || replay.size() > MAX_REPLAY)) {
                 return null;
             }
         }
     }
 
-    /** Возвращает false, если приложение закрыло соединение. */
-    private boolean readApp(TelegramLink link) throws IOException {
+    /** Возвращает число байтов; -1 — приложение закрыло соединение. */
+    private int readApp(TelegramLink link) throws IOException {
         buffer.clear();
         int n = app.read(buffer);
-        if (n < 0) return false;
+        if (n < 0) return n;
         if (link != null) link.queue(buffer.array(), 0, n);
         if (replay != null) {
             replay.write(buffer.array(), 0, n);
             if (link != null && replay.size() > MAX_REPLAY) replay = null;
         }
-        return true;
+        return n;
     }
 
     /** Возвращает false, если соединение оборвалось до первого ответа. */
-    private boolean pump(TelegramBridge.Route route, TelegramLink link, Selector selector,
-            SelectionKey key) throws IOException {
+    private boolean pump(TelegramBridge.Route route, TelegramLink link) throws IOException {
+        Selector selector = link.selector;
+        SelectionKey key = app.register(selector, 0);
         byte[] start = replay.toByteArray();
         link.queue(start, 0, start.length);
         ByteBuffer toApp = ByteBuffer.allocate(0);
@@ -110,7 +117,7 @@ final class TelegramTunnel {
                         bridge.answered(route);
                     }
                     if (received < PROVED_BYTES && received + data.length >= PROVED_BYTES) {
-                        bridge.proved(route);
+                        bridge.proved(route, link);
                     }
                     received += data.length;
                     lastData = VpnEngine.now();
@@ -124,9 +131,14 @@ final class TelegramTunnel {
             if (waitsForServer && link.incomplete()) {
                 wait = lastData + CUT_TIMEOUT_MS - VpnEngine.now();
                 if (wait <= 0) {
-                    bridge.frozen(route);
+                    bridge.frozen(route, link);
                     return true;
                 }
+            }
+            if (received == 0 && replay != null && replay.size() <= LARGE_UPLOAD) {
+                long left = started + FIRST_ANSWER_MS - VpnEngine.now();
+                if (left <= 0) return false;
+                wait = wait == 0 ? left : Math.min(wait, left);
             }
             key.interestOps((sent ? SelectionKey.OP_READ : 0)
                     | (toApp.hasRemaining() ? SelectionKey.OP_WRITE : 0));
@@ -135,7 +147,7 @@ final class TelegramTunnel {
             selector.selectedKeys().clear();
             selector.select(wait);
             if (!waitsForServer) lastData = VpnEngine.now(); // медлит приложение, а не сервер
-            if (sent && !readApp(link)) {
+            if (sent && readApp(link) < 0) {
                 if (received == 0 && VpnEngine.now() - started > SILENCE_MS) bridge.failed(route, 1);
                 return true;
             }

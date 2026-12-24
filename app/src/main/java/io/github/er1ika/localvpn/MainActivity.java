@@ -1,14 +1,18 @@
 package io.github.er1ika.localvpn;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.format.DateUtils;
 import android.text.format.Formatter;
@@ -55,6 +59,7 @@ public final class MainActivity extends Activity {
         findViewById(R.id.mode_row).setOnClickListener(v -> choose(R.string.mode_title,
                 R.array.mode_names, settings.mode().ordinal(),
                 i -> settings.setMode(Settings.Mode.values()[i])));
+        findViewById(R.id.background_row).setOnClickListener(v -> explainBackground());
         findViewById(R.id.apps_row).setOnClickListener(
                 v -> startActivity(new Intent(this, AppsActivity.class)));
         bindSwitch(R.id.quic_row, R.id.quic_switch, settings.blockQuic(), settings::setBlockQuic);
@@ -129,6 +134,44 @@ public final class MainActivity extends Activity {
     private void startVpn() {
         LocalVpnService.start(this);
         refreshSoon();
+        if (!worksInBackground() && !settings.batteryAsked()) {
+            settings.setBatteryAsked();
+            askForBackground();
+        }
+    }
+
+    // ---- Работа в фоне ----
+
+    private boolean worksInBackground() {
+        return getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    @SuppressLint("BatteryLife") // VPN должен работать всё время, это его назначение
+    private void askForBackground() {
+        open(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + getPackageName())));
+    }
+
+    private void explainBackground() {
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.background_title)
+                .setMessage(R.string.background_help)
+                .setNeutralButton(R.string.background_always, (d, which) ->
+                        open(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS)));
+        if (worksInBackground()) {
+            dialog.setPositiveButton(android.R.string.ok, null);
+        } else {
+            dialog.setPositiveButton(R.string.background_allow, (d, which) -> askForBackground());
+        }
+        dialog.show();
+    }
+
+    private void open(Intent systemScreen) {
+        try {
+            startActivity(systemScreen);
+        } catch (ActivityNotFoundException e) {
+            // Производитель убрал этот экран.
+        }
     }
 
     // ---- Состояние ----
@@ -207,6 +250,8 @@ public final class MainActivity extends Activity {
                 getResources().getStringArray(R.array.dns_names)[settings.dns().ordinal()]);
         setValue(R.id.mode_value,
                 getResources().getStringArray(R.array.mode_names)[settings.mode().ordinal()]);
+        setValue(R.id.background_value, getString(worksInBackground()
+                ? R.string.background_on : R.string.background_off));
         int excluded = settings.excludedApps().size();
         setValue(R.id.apps_value, excluded == 0 ? getString(R.string.apps_none)
                 : getResources().getQuantityString(R.plurals.apps_count, excluded, excluded));

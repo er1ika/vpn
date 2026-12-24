@@ -36,6 +36,10 @@ final class Settings {
         FAKE_LOCAL(Desync.FAKE_LOCAL),
         FAKE_FAR(Desync.FAKE_FAR),
         URGENT(Desync.URGENT),
+        URGENT_RECORD(Desync.URGENT_RECORD),
+        LATE_URGENT(Desync.LATE_URGENT),
+        URGENT_PIECES(Desync.URGENT_PIECES),
+        MIXED_DISORDER(Desync.MIXED_DISORDER),
         OFF(Desync.NONE);
 
         final Desync desync;
@@ -55,6 +59,8 @@ final class Settings {
     private static final String BLOCK_QUIC = "block_quic";
     private static final String TELEGRAM_SPARE = "telegram_spare";
     private static final String EXCLUDED_APPS = "excluded_apps";
+    private static final String ENABLED = "enabled";
+    private static final String BATTERY_ASKED = "battery_asked";
 
     private final SharedPreferences prefs;
 
@@ -93,6 +99,24 @@ final class Settings {
 
     void setTelegramSpare(boolean value) {
         prefs.edit().putBoolean(TELEGRAM_SPARE, value).apply();
+    }
+
+    /** Был ли VPN включён: после перезагрузки телефона его нужно вернуть. */
+    boolean enabled() {
+        return prefs.getBoolean(ENABLED, false);
+    }
+
+    void setEnabled(boolean value) {
+        prefs.edit().putBoolean(ENABLED, value).apply();
+    }
+
+    /** Просили ли уже не выключать приложение ради экономии заряда: сами спрашиваем один раз. */
+    boolean batteryAsked() {
+        return prefs.getBoolean(BATTERY_ASKED, false);
+    }
+
+    void setBatteryAsked() {
+        prefs.edit().putBoolean(BATTERY_ASKED, true).apply();
     }
 
     Set<String> excludedApps() {

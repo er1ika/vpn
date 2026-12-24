@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Включает приложение в подключённом эмуляторе и проверяет, что трафик действительно идёт через него.
 
-    python3 tools/android-test/run.py app-debug.apk check.jar каталог_для_снимков
+    python3 tools/android-test/run.py app-release.apk check.jar каталог_для_снимков
 
 check.jar — HttpsCheck.java и TelegramCheck.java, собранные d8 (см. .github/workflows/build.yml).
 """
@@ -106,14 +106,21 @@ def telegram_answers():
 def block(addresses):
     """Закрывает адреса, как это делают провайдеры. Туннель не трогает."""
     for ip in addresses:
-        shell(f"iptables -I OUTPUT ! -o tun+ -d {ip} -j DROP")
+        shell(f"iptables -w -I OUTPUT ! -o tun+ -d {ip} -j DROP")
+
+
+def watched_connections():
+    """Соединения с веб-входом Telegram, у которых ядро ведёт таймер keepalive."""
+    lines = shell("cat /proc/net/tcp /proc/net/tcp6").splitlines()
+    return [f for f in map(str.split, lines)
+            if len(f) > 5 and f[2].endswith("9A95:01BB") and f[5].startswith("02")]
 
 
 def check_spare():
     """Запасной путь включают на ходу, когда закрыт и веб-вход. Остальное обязано работать."""
     # Поддельный пакет в этой сети доходит до сервера и ломает HTTPS сам по себе.
     tap("Маскировка имён сайтов")
-    wait_for("список способов", lambda: "Деление на TLS-записи" in screen())
+    wait_for("список способов", lambda: "Срочный байт" in screen())  # открыт на выбранном
     tap("Автоматически", up=True)
     time.sleep(2)
     check_https()
@@ -142,15 +149,15 @@ def https_broken():
 def https_with_loss(ttl):
     """HTTPS в сети, где пакеты с таким TTL теряются по дороге. Сама сеть эмулятора TTL не смотрит."""
     rule = f"OUTPUT -p tcp --dport 443 -m ttl --ttl-eq {ttl} -j DROP"
-    shell(f"iptables -I {rule}")
+    shell(f"iptables -w -I {rule}")
     try:
         works = not https_broken()
-        packets = shell("iptables -nvL OUTPUT | grep -i ttl")
+        packets = shell("iptables -w -nvL OUTPUT | grep -i ttl")
         if packets.split()[0] == "0":
             raise AssertionError(f"пакетов с TTL {ttl} не было")
         return works
     finally:
-        shell(f"iptables -D {rule}")
+        shell(f"iptables -w -D {rule}")
 
 
 def check_fake():
@@ -181,6 +188,49 @@ def tunnel_bytes():
     return int(match.group(1)) if match else 0
 
 
+def allow_background():
+    """Нажимает «Разрешить» в системном окне и проверяет, что Android это запомнил."""
+    match = re.search(r'text="(?i:allow)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
+    if match:
+        x1, y1, x2, y2 = map(int, match.groups())
+        shell(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+        time.sleep(1)
+    return PACKAGE in shell("dumpsys deviceidle whitelist")
+
+
+def tunnel_name():
+    match = re.search(r"\b(tun\d+):", shell("cat /proc/net/dev", check=False))
+    return match and match.group(1)
+
+
+def check_survival():
+    """VPN возвращается сам, что бы с ним ни случилось. Нужен root."""
+    pid = shell(f"pidof {PACKAGE}")
+    shell(f"ip link delete {tunnel_name()}")
+    wait_for("туннель пропал и создан заново",
+             lambda: tunnel_name() and dns_works() and http_works(), 60)
+    if shell(f"pidof {PACKAGE}") != pid:
+        raise AssertionError("вместо туннеля перезапустилось всё приложение")
+    name = tunnel_name()
+    shell(f"am broadcast -a android.intent.action.BOOT_COMPLETED -n {PACKAGE}/.BootReceiver")
+    time.sleep(3)
+    if tunnel_name() != name:
+        raise AssertionError("лишний запуск пересоздал работающий туннель")
+    shell("input keyevent HOME")
+    time.sleep(2)
+    shell(f"kill -9 {pid}")
+    wait_for("приложение убито, VPN вернулся", lambda: shell(f"pidof {PACKAGE}", check=False)
+             not in ("", pid) and tunnel_name() and dns_works() and http_works(), 90)
+    shell(f"am force-stop {PACKAGE}")
+    wait_for("приложение остановлено", lambda: not tunnel_name())
+    shell("am broadcast --include-stopped-packages -a android.intent.action.BOOT_COMPLETED"
+          f" -n {PACKAGE}/.BootReceiver")
+    wait_for("VPN включился после перезагрузки",
+             lambda: tunnel_name() and dns_works() and http_works(), 60)
+    shell(f"am start -W -n {PACKAGE}/.MainActivity")
+    wait_for("экран снова показывает «Включён»", lambda: "Включён" in screen())
+
+
 def main():
     shots.mkdir(parents=True, exist_ok=True)
     shell("settings put global hide_error_dialogs 1")  # эмулятор медленный, система может зависать
@@ -196,13 +246,14 @@ def main():
     screenshot("1-off")
 
     tap("Включить VPN")
+    wait_for("Android просит разрешить работу в фоне", allow_background)
     wait_for("туннель создан", tunnel_up)
     wait_for("экран показывает «Включён»", lambda: "Включён" in screen())
     wait_for("DNS через туннель", dns_works)
     before = tunnel_bytes()
     wait_for("HTTP через туннель", http_works)
     if tunnel_bytes() <= before:
-        raise AssertionError("ответ пришёл мимо туннеля")
+        raise AssertionError(f"ответ пришёл мимо туннеля ({tunnel_name()})")
     check_https()
     time.sleep(2)
     screenshot("2-on")
@@ -238,9 +289,12 @@ def main():
     block(DATACENTERS)
     answers = telegram_answers()
     print(f"::notice title=Telegram через VPN::{last['telegram']}".replace("\n", "%0A"))
+    if answers and not watched_connections():  # соединение, открытое про запас, живёт 45 секунд
+        raise AssertionError("ядро не следит за соединениями с Telegram")
     if answers != len(DATACENTERS):
         raise AssertionError("Telegram через VPN при закрытых датацентрах")
     check_spare()
+    check_survival()
 
     tap("Приложения без VPN")
     wait_for("список приложений", lambda: "CheckedTextView" in screen())

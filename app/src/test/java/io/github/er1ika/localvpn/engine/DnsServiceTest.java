@@ -96,6 +96,68 @@ public class DnsServiceTest {
     }
 
     @Test
+    public void sameQuestionsAreAskedOnce() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        java.util.concurrent.CountDownLatch open = new java.util.concurrent.CountDownLatch(1);
+        DnsService service = new DnsService(q -> {
+            calls.incrementAndGet();
+            try {
+                open.await();
+            } catch (InterruptedException e) {
+                throw new IOException(e);
+            }
+            return answer(q, 60);
+        });
+        LinkedBlockingQueue<byte[]> replies = new LinkedBlockingQueue<>();
+        for (int i = 0; i < 20; i++) service.handle(query(i, "example.com", 1), replies::add);
+        open.countDown();
+        java.util.Set<Integer> ids = new java.util.HashSet<>();
+        for (int i = 0; i < 20; i++) {
+            ids.add(Packets.readShort(replies.poll(5, TimeUnit.SECONDS), 0));
+        }
+        assertEquals(20, ids.size());
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    public void networkChangeAsksAgain() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
+        DnsService service = new DnsService(q -> {
+            if (calls.incrementAndGet() > 1) return answer(q, 60);
+            try {
+                never.await();
+            } catch (InterruptedException e) {
+                // Поток остановлен вместе с тестом.
+            }
+            throw new IOException("прежней сети больше нет");
+        });
+        LinkedBlockingQueue<byte[]> replies = new LinkedBlockingQueue<>();
+        service.handle(query(1, "example.com", 1), replies::add);
+        while (calls.get() == 0) Thread.sleep(1);
+        service.clearCache();
+        assertEquals(0, replies.poll(5, TimeUnit.SECONDS)[3] & 0x0f);
+        never.countDown();
+        service.close();
+    }
+
+    @Test
+    public void expiredAnswerIsUsedWhileNewOneIsOnTheWay() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        DnsService service = new DnsService(q -> {
+            if (calls.incrementAndGet() > 1) throw new IOException("нет сети");
+            return answer(q, 1);
+        });
+        ask(service, query(1, "example.com", 1));
+        Thread.sleep(1100);
+        byte[] reply = ask(service, query(2, "example.com", 1));
+        assertEquals(0, reply[3] & 0x0f);
+        assertEquals(10, Packets.readInt(reply, DnsMessage.ttlOffsets(reply)[0]));
+        service.avoid(0x01020304); // закрытый адрес не выдаём и устаревшим
+        assertEquals(2, ask(service, query(3, "example.com", 1))[3] & 0x0f);
+    }
+
+    @Test
     public void failureIsReportedToApplicationAndCounted() throws Exception {
         DnsService service = new DnsService(q -> {
             throw new IOException("нет сети");

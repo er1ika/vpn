@@ -44,6 +44,27 @@ public class StrategyMemoryTest {
     }
 
     @Test
+    public void provenMethodIsTriedNext() {
+        memory.worked("www.youtube.com", 5);
+        for (int i = 0; i < 9; i++) memory.worked("site" + i + ".ru", memory.startFor("site" + i + ".ru"));
+        assertEquals(5, memory.failed("rutracker.org", 0));
+        assertEquals(1, memory.failed("rutracker.org", 5));
+    }
+
+    @Test
+    public void russianSitesStartWithoutMasking() {
+        for (String host : new String[] {"www.gosuslugi.ru", "vk.com", "sun9-1.userapi.com"}) {
+            assertEquals(Desync.NONE, Desync.AUTO_ORDER[memory.startFor(host)]);
+        }
+        assertEquals(0, memory.startFor("guru.com"));
+        int plain = memory.startFor("zona.ru");
+        assertEquals(0, memory.failed("zona.ru", plain));
+        memory.worked("zona.ru", 0);
+        memory.reload();
+        assertEquals(0, memory.startFor("zona.ru"));
+    }
+
+    @Test
     public void methodSurvivesRestartAndOnlyUnusualIsStored() {
         memory.worked("plain.org", 0);
         assertTrue(saved.isEmpty());

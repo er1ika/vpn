@@ -22,6 +22,7 @@
     <string name="check_hint">Приложение открывает каждый сайт разными способами и запоминает тот, который сработал в этой сети. Это занимает до двух минут. Дома и в мобильной сети проверьте отдельно.</string>
     <string name="check_running">Проверяем…</string>
     <string name="check_progress">Проверяем: способ %1$d из %2$d</string>
+    <string name="check_plain">Открывается без маскировки.</string>
     <string name="check_ok">Открывается. Способ: %1$s</string>
     <string name="check_no_dns">Не удалось узнать адрес. Проверьте интернет или выберите другой DNS-сервер.</string>
     <string name="check_no_connection">Сервер недоступен: похоже на блокировку по IP-адресу. Работающих адресов не нашлось.</string>
@@ -47,6 +48,12 @@
     <string name="quic_summary">Нужно для маскировки: видео и сайты перейдут на обычный HTTPS</string>
     <string name="telegram_title">Запасной путь для Telegram</string>
     <string name="telegram_summary">Если обычный вход закрыт. Идёт через чужие серверы: прочитать переписку они не могут, но видят ваш IP-адрес и что вы пользуетесь Telegram. Провайдер тоже может это заметить.</string>
+    <string name="background_title">Работа без остановок</string>
+    <string name="background_on">Android не остановит VPN ради экономии заряда</string>
+    <string name="background_off">Android может остановить VPN, чтобы сэкономить заряд. Нажмите, чтобы запретить.</string>
+    <string name="background_allow">Разрешить</string>
+    <string name="background_always">Постоянный VPN</string>
+    <string name="background_help">Чтобы VPN не выключался сам:\n\n1. Разрешите приложению работать в фоне.\n\n2. В настройках «Постоянный VPN» включите его для этого приложения. «Блокировать соединения без VPN» включать не нужно: приложения без VPN останутся без интернета.\n\n3. На Xiaomi, Huawei, Honor, Realme и Samsung включите ещё автозапуск и снимите ограничение работы в фоне: «Настройки → Приложения → Личный VPN».</string>
     <string name="apps_title">Приложения без VPN</string>
     <string name="apps_none">Все приложения работают через VPN</string>
     <string name="apps_hint">Отметьте приложения, которым VPN мешает, — например, банки. Они пойдут в интернет напрямую.</string>
@@ -62,7 +69,7 @@
 
     <!-- Порядок совпадает с Settings.Dns -->
     <string-array name="dns_names">
-        <item>Автоматически, с шифрованием</item>
+        <item>Автоматически, по возможности с шифрованием</item>
         <item>Cloudflare</item>
         <item>Google</item>
         <item>AdGuard (без рекламы)</item>
@@ -79,6 +86,10 @@
         <item>Поддельный пакет с российским сайтом</item>
         <item>Поддельный пакет для дальнего фильтра</item>
         <item>Срочный байт</item>
+        <item>Срочный байт и TLS-записи</item>
+        <item>Срочный байт с опозданием</item>
+        <item>Срочный байт, мелкие пакеты</item>
+        <item>Мелкие пакеты вперемешку</item>
         <item>Выключена</item>
     </string-array>
 

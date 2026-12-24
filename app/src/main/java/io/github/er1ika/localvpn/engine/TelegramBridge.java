@@ -21,9 +21,13 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Проводит Telegram через его же веб-вход, когда адреса датацентров закрыты.
@@ -57,6 +61,38 @@ final class TelegramBridge {
     private static final int PARALLEL_CONNECTS = 6;
     private static final int MAX_TUNNELS = 150;
     private static final int FAILURE_LIMIT = 4;
+    /** Не искать путь заново чаще: сбои случаются и на исправном. */
+    private static final long SEARCH_INTERVAL_MS = 10_000;
+    /** Найденный путь подвёл так скоро, что проверке на нём веры больше нет. */
+    private static final long FRESH_MS = 60_000;
+    /** Как часто искать замену пути, который обрывается после первых килобайтов. */
+    private static final long WEAK_RETRY_MS = 3 * 60_000;
+
+    /**
+     * Фильтр замораживает соединение после 16–20 КБ, поэтому путь проверяем таким же объёмом. Датацентр
+     * отвечает только на один вопрос за раз, а ответ с упаковкой и заголовками занимает в сети около
+     * 180 байтов. В сети с большой задержкой хватит и того, что успеет прийти за отведённое время.
+     */
+    private static final int QUESTIONS = 130;
+    private static final long SERIES_MS = 15_000;
+    private static final long FROZEN_MS = 4_000;
+    /** Как часто смотреть, не ответил ли уже кто-нибудь. */
+    private static final long LOOK_MS = 100;
+    /** Умершее соединение обнаруживает ядро: столько ждёт подтверждения от сервера. */
+    private static final int LOST_MS = 10_000;
+    private static final int KEEPALIVE_S = 60;
+    /** Сколько ещё способов маскировки попробовать, если соединение обрывается. */
+    private static final int WEAK_ATTEMPTS = 4;
+
+    /** Сколько держать соединение, открытое про запас. */
+    private static final long READY_MS = 45_000;
+    private static final long PREPARE_DELAY_MS = 500;
+
+    /**
+     * Чужое имя для ClientHello вместо имени Telegram: веб-вход отвечает на любое, а фильтр видит
+     * обычный российский сайт. Имя то же, что в tg-ws-proxy.
+     */
+    private static final String FRONT = "sprinthost.ru";
 
     /** Адреса веб-входа. У DC2 и DC4 их два: в DNS есть только второй. */
     private static final String[][] ENTRANCES = {
@@ -77,6 +113,8 @@ final class TelegramBridge {
     enum Kind {
         /** Веб-вход самого Telegram. */
         WEB("telegram.org"),
+        /** То же, но в ClientHello стоит {@link #FRONT}. */
+        WEB_FRONT(FRONT),
         /** Запасной домен без TLS: с ноября 2026 года имена этих доменов в TLS блокируют. */
         SPARE_HTTP("http.telegram"),
         SPARE_TLS("cloudflare.telegram"),
@@ -106,14 +144,18 @@ final class TelegramBridge {
             this.network = network;
         }
 
+        boolean isWeb() {
+            return kind == Kind.WEB || kind == Kind.WEB_FRONT;
+        }
+
         String host(boolean media) {
-            if (kind == Kind.WEB) return "kws" + number + (media ? "-1" : "") + ".web.telegram.org";
+            if (isWeb()) return "kws" + number + (media ? "-1" : "") + ".web.telegram.org";
             return kind == Kind.DIRECT ? null : "kws" + number + "." + domain;
         }
 
         /** У датацентров с общим адресом входа путь закрывают сразу для всех. */
         private String name() {
-            if (kind == Kind.WEB) return "WEB " + ENTRANCES[number - 1][0];
+            if (isWeb()) return kind + " " + ENTRANCES[number - 1][0];
             return kind + " " + (kind == Kind.DIRECT ? number : domain);
         }
 
@@ -153,12 +195,41 @@ final class TelegramBridge {
 
     /** Что известно о пути к датацентру. Доступ — под замком моста. */
     private static final class Search {
+        final int number;
         Route found;
+        /** Путь обрывается после первых килобайтов, но лучшего пока нет. */
+        boolean weak;
+        /** Путь начал подводить: заменим его первым же ответившим. */
+        boolean doubted;
+        long startedAt = -SEARCH_INTERVAL_MS;
         long foundAt;
         /** Идущий поиск или null. */
         Future<?> running;
         int failures;
         long retryAt;
+
+        Search(int number) {
+            this.number = number;
+        }
+    }
+
+    enum Quality {
+        /** Не отвечает. */
+        NONE,
+        /** Отвечает, но обрывается после первых килобайтов. */
+        WEAK,
+        GOOD
+    }
+
+    /** Соединение, открытое заранее: Telegram часто переподключается, и ждать ему не придётся. */
+    private static final class Ready {
+        final Route route;
+        final TelegramLink link;
+
+        Ready(Route route, TelegramLink link) {
+            this.route = route;
+            this.link = link;
+        }
     }
 
     private static final class Addresses {
@@ -183,14 +254,23 @@ final class TelegramBridge {
     /** Неработающие пути и время, до которого их не стоит пробовать. */
     private final Map<String, Long> paused = new HashMap<>();
     private final Map<String, Integer> failures = new HashMap<>();
+    /** Пути, выдержавшие проверку объёмом: у датацентров с общим входом второй раз она не нужна. */
+    private final java.util.Set<String> solid = new java.util.HashSet<>();
     /** Запасной путь, который ответил последним. */
     private Route bestSpare;
+    /** Ключ — датацентр, как в {@link Target}. */
+    private final Map<Integer, Ready> ready = new HashMap<>();
+    private final java.util.Set<Integer> preparing = new java.util.HashSet<>();
 
     private final Semaphore connecting = new Semaphore(PARALLEL_CONNECTS);
     private final AtomicInteger tunnels = new AtomicInteger();
+    private final ScheduledExecutorService timer =
+            Executors.newSingleThreadScheduledExecutor(TelegramBridge::thread);
     private final ExecutorService workers = Executors.newCachedThreadPool(TelegramBridge::thread);
     private final ExecutorService searchers =
-            Executors.newFixedThreadPool(PARALLEL_SEARCHES, TelegramBridge::thread);
+            Executors.newCachedThreadPool(TelegramBridge::thread);
+    /** Занят, пока датацентр ещё не ответил; проверка найденного пути другим не мешает. */
+    private final Semaphore searching = new Semaphore(PARALLEL_SEARCHES);
 
     private static Thread thread(Runnable task) {
         Thread t = new Thread(task, "telegram");
@@ -223,11 +303,20 @@ final class TelegramBridge {
         for (Search s : searches.values()) if (s.running != null) s.running.cancel(true);
         searches.clear();
         paused.clear();
+        solid.clear();
         failures.clear();
         bestSpare = null;
+        closeReady();
     }
 
-    void close() {
+    private void closeReady() {
+        for (Ready r : ready.values()) r.link.close();
+        ready.clear();
+    }
+
+    synchronized void close() {
+        timer.shutdownNow();
+        closeReady();
         searchers.shutdownNow();
         workers.shutdown(); // соединения закончатся сами, когда движок закроет свои концы
     }
@@ -278,31 +367,70 @@ final class TelegramBridge {
 
     // ---- Поиск пути ----
 
-    /** Рабочий путь или null, если он ещё не найден. Не ждёт; при необходимости начинает поиск. */
-    synchronized Route route(int datacenter) {
-        int number = Math.abs(datacenter);
-        Search s = searches.computeIfAbsent(number, n -> new Search());
-        if (s.found == null && s.running == null && VpnEngine.now() >= s.retryAt && !searchers.isShutdown()) {
-            int current = network;
-            s.running = searchers.submit(() -> {
-                Route found = null;
-                try {
-                    found = search(number, current);
-                } finally {
-                    finished(s, found);
-                }
-            });
-        }
-        return s.found;
+    /**
+     * Рабочий путь или null, если он ещё не найден. Не ждёт; при необходимости начинает поиск.
+     *
+     * @param avoid путь, который только что подвёл: пока ему ищут замену, лучше подождать её
+     */
+    synchronized Route route(int datacenter, Route avoid) {
+        Search s = searches.computeIfAbsent(Math.abs(datacenter), Search::new);
+        if ((s.found == null || s.weak) && VpnEngine.now() >= s.retryAt) start(s);
+        return s.running != null && s.found == avoid ? null : s.found;
     }
 
-    private synchronized void finished(Search s, Route found) {
-        s.running = null;
-        s.found = found;
+    /** Ищет в стороне. Прежний путь, если он есть, пока остаётся: он может быть и исправен. */
+    private void start(Search s) {
+        long now = VpnEngine.now();
+        if (s.running != null || now < s.startedAt + SEARCH_INTERVAL_MS || searchers.isShutdown()) {
+            return;
+        }
+        s.startedAt = now;
+        int current = network;
+        s.running = searchers.submit(() -> {
+            Found result = new Found();
+            AtomicBoolean waiting = new AtomicBoolean();
+            Runnable release = () -> {
+                if (waiting.compareAndSet(true, false)) searching.release();
+            };
+            try {
+                searching.acquire();
+                waiting.set(true);
+                search(s.number, current, result, route -> {
+                    suggest(s, route);
+                    release.run();
+                });
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                release.run();
+                finished(s, result);
+            }
+        });
+    }
+
+    /** Путь ответил. Годен ли он для больших объёмов, ещё неизвестно, но ждать этого незачем. */
+    private synchronized void suggest(Search s, Route route) {
+        if ((s.found != null && !s.doubted) || route.network != network) return;
+        s.found = route;
+        s.doubted = false;
         s.foundAt = VpnEngine.now();
-        s.failures = found != null ? 0 : s.failures + 1;
-        s.retryAt = found != null ? 0
-                : s.foundAt + Math.min(MAX_RETRY_MS, RETRY_MS << Math.min(s.failures - 1, 4));
+    }
+
+    private synchronized void finished(Search s, Found result) {
+        s.running = null;
+        s.found = result.route;
+        s.weak = result.weak;
+        s.doubted = false;
+        s.foundAt = VpnEngine.now();
+        s.failures = result.route != null ? 0 : s.failures + 1;
+        s.retryAt = result.route == null
+                ? s.foundAt + Math.min(MAX_RETRY_MS, RETRY_MS << Math.min(s.failures - 1, 4))
+                : result.weak ? s.foundAt + WEAK_RETRY_MS : 0;
+    }
+
+    private static final class Found {
+        Route route;
+        boolean weak;
     }
 
     /** Ищет путь в этом потоке. */
@@ -311,16 +439,26 @@ final class TelegramBridge {
         synchronized (this) {
             current = network;
         }
-        return search(number, current);
+        Found result = new Found();
+        search(number, current, result, route -> {});
+        return result.route;
     }
 
-    /** Пробует пути с нарастающей задержкой: лучший получает фору, но не задерживает остальные. */
-    private Route search(int number, int current) {
+    /**
+     * Пробует пути с нарастающей задержкой: лучший получает фору, но не задерживает остальные.
+     * Останавливается на первом, который выдержал проверку объёмом.
+     */
+    private void search(int number, int current, Found result, Consumer<Route> answered) {
         List<Route> routes = new ArrayList<>();
         List<Long> delays = new ArrayList<>();
         plan(number, current, routes, delays);
-        CompletionService<Route> answers = new ExecutorCompletionService<>(workers);
-        List<Future<Route>> running = new ArrayList<>();
+        java.util.Set<Route> promising = ConcurrentHashMap.newKeySet();
+        Consumer<Route> candidate = route -> {
+            promising.add(route);
+            answered.accept(route);
+        };
+        CompletionService<Quality> answers = new ExecutorCompletionService<>(workers);
+        Map<Future<Quality>, Route> running = new HashMap<>();
         long started = VpnEngine.now();
         int next = 0;
         int waiting = 0;
@@ -328,36 +466,48 @@ final class TelegramBridge {
             while (next < routes.size() || waiting > 0) {
                 long wait = next < routes.size()
                         ? started + delays.get(next) - VpnEngine.now() : Long.MAX_VALUE;
-                if (next < routes.size() && (wait <= 0 || waiting == 0)) {
+                // Пока ответивший путь проверяется объёмом, остальные не трогаем.
+                if (next < routes.size() && (waiting == 0 || (wait <= 0 && promising.isEmpty()))) {
                     Route route = routes.get(next++);
-                    running.add(answers.submit(() -> probe(route) ? route : null));
+                    running.put(answers.submit(() -> probe(route, candidate)), route);
                     waiting++;
                     continue;
                 }
-                Future<Route> done = answers.poll(wait, TimeUnit.MILLISECONDS);
+                Future<Quality> done = answers.poll(
+                        Math.max(LOOK_MS, Math.min(wait, CONNECT_TIMEOUT_MS)), TimeUnit.MILLISECONDS);
                 if (done == null) continue;
                 waiting--;
-                Route found;
+                promising.remove(running.get(done));
+                Quality quality;
                 try {
-                    found = done.get();
+                    quality = done.get();
                 } catch (ExecutionException e) {
                     continue; // считаем, что путь не ответил
                 }
-                if (found != null) return found;
+                if (quality == Quality.NONE || (quality == Quality.WEAK && result.route != null)) {
+                    continue;
+                }
+                result.route = running.get(done);
+                result.weak = quality == Quality.WEAK;
+                if (!result.weak) return;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (RejectedExecutionException closed) {
+            // Движок остановлен.
         } finally {
-            for (Future<Route> f : running) f.cancel(true);
+            for (Future<Quality> f : running.keySet()) f.cancel(true);
         }
-        return null;
     }
 
     /** Какие пути пробовать и через сколько миллисекунд от начала поиска. */
     synchronized void plan(int number, int current, List<Route> routes, List<Long> delays) {
         List<Route> all = new ArrayList<>();
         List<Long> times = new ArrayList<>();
-        if (number <= ENTRANCES.length) add(all, times, new Route(Kind.WEB, number, null, current), 0);
+        if (number <= ENTRANCES.length) {
+            add(all, times, new Route(Kind.WEB, number, null, current), 0);
+            add(all, times, new Route(Kind.WEB_FRONT, number, null, current), 600);
+        }
         add(all, times, new Route(Kind.DIRECT, number, null, current), 2_000);
         if (config.telegramSpare) {
             long time = 1_000;
@@ -406,70 +556,217 @@ final class TelegramBridge {
         }
     }
 
-    /** Отвечает ли датацентр на этом пути. Для веб-входа перебирает все способы маскировки. */
-    boolean probe(Route route) {
-        int attempts = route.kind == Kind.WEB ? Desync.AUTO_ORDER.length : 1;
+    /**
+     * Отвечает ли датацентр на этом пути и не обрывается ли соединение после первых килобайтов. Для
+     * веб-входа перебирает все способы маскировки.
+     *
+     * @param answered вызывается сразу, как только пришёл первый ответ
+     */
+    Quality probe(Route route, Consumer<Route> answered) {
+        String site = route.kind.site;
+        boolean enough;
+        synchronized (this) {
+            enough = solid.contains(route.name());
+        }
+        int attempts = route.kind == Kind.WEB ? Desync.AUTO_ORDER.length
+                : route.kind == Kind.DIRECT ? 1 : 2;
+        int method = site == null ? 0 : strategies.startFor(site);
+        int weak = -1; // способ, с которым соединение отвечает, но обрывается
+        boolean[] tried = new boolean[Desync.AUTO_ORDER.length];
+        Quality best = Quality.NONE;
         for (int i = 0; i < attempts && !Thread.currentThread().isInterrupted(); i++) {
-            try (Selector selector = Selector.open();
-                    TelegramLink link = open(route, Target.main(route.number), selector)) {
-                if (!ask(link, selector)) break;
-                synchronized (this) {
-                    if (route.network != network) return false;
-                    paused.remove(route.name());
-                    failures.remove(route.name());
-                    if (route.domain != null) bestSpare = route;
-                }
-                return true;
+            tried[method] = true;
+            Quality quality = Quality.NONE;
+            try (TelegramLink link = open(route, Target.main(route.number), method)) {
+                quality = ask(link, enough, () -> answered.accept(route));
+                if (quality == Quality.NONE && weak < 0) break;
             } catch (Interference e) {
-                if (Thread.currentThread().isInterrupted()) return false;
-                strategies.failed(route.kind.site, e.method);
+                if (Thread.currentThread().isInterrupted()) return Quality.NONE;
+                if (weak < 0) {
+                    method = strategies.failed(site, method);
+                    continue;
+                }
             } catch (IOException e) {
                 break;
             }
+            if (quality == Quality.GOOD) {
+                best = quality;
+                if (weak >= 0) strategies.reject(site, weak);
+                if (site != null) strategies.worked(site, method);
+                break;
+            }
+            if (quality == Quality.WEAK && weak < 0) {
+                best = quality;
+                if (site == null) break;
+                strategies.worked(site, method);
+                weak = method;
+                attempts = Math.min(attempts, i + 1 + WEAK_ATTEMPTS);
+            }
+            // Остальные способы пробуем, не трогая память: соединения пока идут прежним.
+            for (method = 0; method < tried.length && tried[method]; ) method++;
+            if (method == tried.length) break;
         }
-        pause(route);
-        return false;
+        if (Thread.currentThread().isInterrupted() && best == Quality.NONE) return best;
+        if (best == Quality.NONE) {
+            pause(route);
+            return best;
+        }
+        synchronized (this) {
+            if (route.network != network) return Quality.NONE;
+            paused.remove(route.name());
+            failures.remove(route.name());
+            if (best == Quality.GOOD) solid.add(route.name());
+            if (route.domain != null && best == Quality.GOOD) bestSpare = route;
+        }
+        return best;
     }
 
-    /** Задаёт вопрос, на который датацентр отвечает без входа в аккаунт. */
-    private static boolean ask(TelegramLink link, Selector selector) throws IOException {
-        byte[] hello = Telegram.hello();
-        link.queue(hello, 0, hello.length);
+    /**
+     * Задаёт вопрос, на который датацентр отвечает без входа в аккаунт, а затем ещё много таких же.
+     *
+     * @param enough хватит и одного ответа
+     */
+    private static Quality ask(TelegramLink link, boolean enough, Runnable answered)
+            throws IOException {
+        Telegram.Quiz quiz = new Telegram.Quiz();
+        link.queue(quiz.start, 0, quiz.start.length);
+        long started = VpnEngine.now();
+        if (!Telegram.isReply(quiz.start, answer(link, PROBE_TIMEOUT_MS))) return Quality.NONE;
+        answered.run();
+        if (enough) return Quality.GOOD;
+        try {
+            for (int i = 0; i < QUESTIONS && VpnEngine.now() - started < SERIES_MS; i++) {
+                byte[] question = quiz.questions(1);
+                link.queue(question, 0, question.length);
+                if (answer(link, FROZEN_MS).length < Telegram.REPLY) return Quality.WEAK;
+            }
+            return Quality.GOOD;
+        } catch (IOException e) {
+            return Quality.WEAK;
+        }
+    }
+
+    /** Ждёт ответ на один вопрос. Он короче обещанного, если соединение закрылось или молчит. */
+    private static byte[] answer(TelegramLink link, long timeout) throws IOException {
         ByteArrayOutputStream reply = new ByteArrayOutputStream();
-        long deadline = VpnEngine.now() + PROBE_TIMEOUT_MS;
+        long deadline = VpnEngine.now() + timeout;
         while (true) {
             link.flush();
             byte[] data = link.receive();
-            if (data == null) return false;
+            if (data == null) return reply.toByteArray();
             reply.write(data, 0, data.length);
-            if (reply.size() >= Telegram.REPLY) return Telegram.isReply(hello, reply.toByteArray());
-            boolean sent = link.flush(); // в том числе ответ на «пинг»
+            if (data.length > 0) continue; // остаток мог уже прийти: сеть о нём не сообщит
+            if (reply.size() >= Telegram.REPLY) return reply.toByteArray();
+            boolean sent = link.flush(); // после чтения: в очереди мог появиться ответ на «пинг»
             long left = deadline - VpnEngine.now();
-            if (left <= 0 || Thread.currentThread().isInterrupted()) return false;
+            if (left <= 0 || Thread.currentThread().isInterrupted()) return reply.toByteArray();
             link.key().interestOps(SelectionKey.OP_READ | (sent ? 0 : SelectionKey.OP_WRITE));
-            selector.selectedKeys().clear();
-            selector.select(left);
+            link.selector.selectedKeys().clear();
+            link.selector.select(left);
         }
     }
 
     // ---- Подключение ----
 
-    /** Одна попытка для приложения. Блокирует поток, пока путь не откроется или не станет ясно, что он закрыт. */
-    TelegramLink connect(Route route, Target target, Selector selector) throws IOException {
+    /**
+     * Соединение для приложения: готовое или новое. Новое блокирует поток, пока путь не откроется или
+     * не станет ясно, что он закрыт.
+     */
+    TelegramLink connect(Route route, Target target) throws IOException {
+        TelegramLink link = takeReady(route, target.datacenter);
+        if (link == null) {
+            try {
+                connecting.acquire();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+            try {
+                link = open(route, target);
+            } finally {
+                connecting.release();
+            }
+        }
+        prepare(route, target);
+        return link;
+    }
+
+    private TelegramLink takeReady(Route route, int datacenter) {
+        Ready r;
+        synchronized (this) {
+            r = ready.remove(datacenter);
+        }
+        if (r == null) return null;
         try {
-            connecting.acquire();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException(e);
+            boolean current = r.route.name().equals(route.name())
+                    && r.link.method == strategies.startFor(route.kind.site);
+            if (current && r.link.receive() == TelegramLink.NOTHING) return r.link;
+        } catch (IOException e) {
+            // Успело закрыться.
+        }
+        r.link.close();
+        return null;
+    }
+
+    /** Открывает следующее соединение заранее. */
+    void prepare(Route route, Target target) {
+        if (route.kind == Kind.DIRECT) return;
+        int key = target.datacenter;
+        synchronized (this) {
+            if (route.network != network || ready.containsKey(key) || !preparing.add(key)) return;
         }
         try {
-            return open(route, target, selector);
-        } finally {
-            connecting.release();
+            timer.schedule(() -> workers.execute(() -> {
+                TelegramLink link = null;
+                try {
+                    link = open(route, target);
+                } catch (IOException e) {
+                    // Обойдёмся: о сбоях пути сообщат настоящие соединения.
+                }
+                keep(key, route, link);
+            }), PREPARE_DELAY_MS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException closed) {
+            // Движок остановлен.
         }
     }
 
-    private TelegramLink open(Route route, Target target, Selector selector) throws IOException {
+    private synchronized void keep(int key, Route route, TelegramLink link) {
+        preparing.remove(key);
+        if (link == null) return;
+        if (route.network != network || timer.isShutdown()) {
+            link.close();
+            return;
+        }
+        Ready r = new Ready(route, link);
+        ready.put(key, r);
+        timer.schedule(() -> {
+            synchronized (this) {
+                if (ready.remove(key, r)) link.close();
+            }
+        }, READY_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Одна попытка подключиться этим путём, с тем способом маскировки, который запомнен. */
+    private TelegramLink open(Route route, Target target) throws IOException {
+        String site = route.kind.site;
+        int method = site == null ? 0 : strategies.startFor(site);
+        TelegramLink link = open(route, target, method);
+        if (site != null) strategies.worked(site, method);
+        return link;
+    }
+
+    private TelegramLink open(Route route, Target target, int method) throws IOException {
+        Selector selector = Selector.open();
+        try {
+            return open(route, target, method, selector);
+        } catch (IOException | RuntimeException e) {
+            VpnEngine.closeQuietly(selector);
+            throw e;
+        }
+    }
+
+    private TelegramLink open(Route route, Target target, int index, Selector selector)
+            throws IOException {
         if (route.kind == Kind.DIRECT) {
             return new TelegramLink.Direct(connectAny(Collections.singletonList(
                     Packets.intToBytes(target.ip)), target.port), selector);
@@ -478,7 +775,6 @@ final class TelegramBridge {
         SocketChannel channel = connectAny(addresses(route, host),
                 route.kind == Kind.SPARE_HTTP ? 80 : 443);
         // Способ, выбранный вручную, подбирали для сайтов: здесь он может только помешать.
-        int index = strategies.startFor(route.kind.site);
         Desync desync = Desync.AUTO_ORDER[index];
         Wire wire = null;
         int status;
@@ -487,11 +783,12 @@ final class TelegramBridge {
             if (route.kind == Kind.SPARE_HTTP) {
                 wire = new PlainClient(channel, selector, desync, control);
             } else {
-                TlsClient tls = new TlsClient(channel, selector, host);
+                TlsClient tls = new TlsClient(channel, selector, host,
+                        route.kind == Kind.WEB_FRONT ? FRONT : null);
                 wire = tls;
                 tls.handshake(desync, control, ANSWER_TIMEOUT_MS);
             }
-            link = new TelegramLink.Web(wire, route.kind == Kind.WEB ? 0 : target.datacenter);
+            link = new TelegramLink.Web(wire, selector, route.isWeb() ? 0 : target.datacenter);
             status = link.upgrade(host, ANSWER_TIMEOUT_MS);
         } catch (IOException e) {
             if (wire != null) wire.close();
@@ -499,7 +796,7 @@ final class TelegramBridge {
             throw new Interference(index, e);
         }
         if (status == 101) {
-            strategies.worked(route.kind.site, index);
+            link.method = index;
             return link;
         }
         link.close();
@@ -510,7 +807,7 @@ final class TelegramBridge {
 
     private List<byte[]> addresses(Route route, String host) throws IOException {
         List<byte[]> result = new ArrayList<>();
-        if (route.kind == Kind.WEB) {
+        if (route.isWeb()) {
             for (String ip : ENTRANCES[route.number - 1]) {
                 result.add(Packets.intToBytes(EngineConfig.ipToInt(ip)));
             }
@@ -525,7 +822,7 @@ final class TelegramBridge {
     }
 
     /** Подключается ко всем адресам сразу и оставляет ответивший первым. */
-    private static SocketChannel connectAny(List<byte[]> addresses, int port) throws IOException {
+    private SocketChannel connectAny(List<byte[]> addresses, int port) throws IOException {
         List<SocketChannel> attempts = new ArrayList<>();
         SocketChannel winner = null;
         try (Selector selector = Selector.open()) {
@@ -564,6 +861,13 @@ final class TelegramBridge {
             for (SocketChannel c : attempts) if (c != winner) VpnEngine.closeQuietly(c);
         }
         if (winner == null) throw new IOException("адрес недоступен");
+        if (control != null) {
+            try {
+                control.detectLoss(winner, KEEPALIVE_S, LOST_MS);
+            } catch (IOException e) {
+                // Обойдёмся: приложение и само заметит, только позже.
+            }
+        }
         return winner;
     }
 
@@ -574,7 +878,8 @@ final class TelegramBridge {
     }
 
     /**
-     * Путь не сработал. После нескольких неудач подряд ищем его заново.
+     * Путь не сработал. После нескольких неудач подряд ищем его заново, но пока пользуемся прежним:
+     * часть соединений рвётся и на исправном пути, и останавливать из-за этого всё нельзя.
      *
      * @param certainty 2 — соединение не открылось или оборвалось, 1 — сервер просто молчал
      */
@@ -582,33 +887,43 @@ final class TelegramBridge {
         if (route.network != network) return;
         if (failures.merge(route.name(), certainty, Integer::sum) < FAILURE_LIMIT) return;
         failures.remove(route.name());
-        // Веб-вход не откладываем: возможно, ему нужна только другая маскировка.
-        if (route.kind == Kind.WEB) {
-            strategies.failed(route.kind.site, strategies.startFor(route.kind.site));
-        } else {
-            pause(route);
-        }
+        solid.remove(route.name());
         long now = VpnEngine.now();
+        boolean deceptive = false;
         for (Search s : searches.values()) {
             if (s.found == null || !s.found.name().equals(route.name())) continue;
-            // Проба прошла, а соединения не работают: не повторяем поиск без остановки.
-            if (now - s.foundAt < MAX_RETRY_MS) s.retryAt = now + RETRY_MS / 2;
-            s.found = null;
+            deceptive |= s.running == null && now - s.foundAt < FRESH_MS;
+        }
+        if (deceptive) { // проба прошла, а соединения не работают
+            if (route.kind == Kind.WEB) {
+                strategies.failed(route.kind.site, strategies.startFor(route.kind.site));
+            } else {
+                pause(route);
+            }
+        }
+        for (Search s : searches.values()) {
+            if (s.found == null || !s.found.name().equals(route.name())) continue;
+            s.doubted = true;
+            start(s);
         }
     }
 
     /** Загрузка замерла на полуслове. */
-    void frozen(Route route) {
-        if (route.kind.site != null) {
-            strategies.stalled(route.kind.site, strategies.startFor(route.kind.site), 2);
+    void frozen(Route route, TelegramLink link) {
+        String site = route.kind.site;
+        if (site != null) {
+            // Соединение могло быть открыто ещё прежним способом: новый тут ни при чём.
+            if (strategies.startFor(site) != link.method) return;
+            strategies.stalled(site, link.method, 2);
         }
         failed(route, 2);
     }
 
     /** Передано столько, что заморозка соединения не коснулась. */
-    void proved(Route route) {
-        if (route.kind.site != null) {
-            strategies.proved(route.kind.site, strategies.startFor(route.kind.site));
+    void proved(Route route, TelegramLink link) {
+        String site = route.kind.site;
+        if (site != null && strategies.startFor(site) == link.method) {
+            strategies.proved(site, link.method);
         }
     }
 }

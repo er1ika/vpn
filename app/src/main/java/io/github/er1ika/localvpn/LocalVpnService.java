@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.VpnService;
@@ -20,18 +21,28 @@ import io.github.er1ika.localvpn.engine.AddressFinder;
 import io.github.er1ika.localvpn.engine.DnsResolver;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
+import io.github.er1ika.localvpn.engine.FallbackResolver;
 import io.github.er1ika.localvpn.engine.PlainDnsResolver;
 import io.github.er1ika.localvpn.engine.Route;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** Держит VPN включённым. Всё, что видит экран приложения, лежит в статических полях. */
 public final class LocalVpnService extends VpnService {
+    private static final String ACTION_APPLY = "io.github.er1ika.localvpn.APPLY";
     private static final String ACTION_STOP = "io.github.er1ika.localvpn.STOP";
     private static final String CHANNEL = "status";
     private static final int NOTIFICATION = 1;
+    /** Через сколько включать туннель заново, если он пропал; последний раз — сдаёмся. */
+    private static final long[] RESTART_DELAYS_MS = {0, 1_000, 3_000, 10_000, 30_000};
+    /** Проработал столько — следующая неудача снова считается первой. */
+    private static final long STABLE_MS = 60_000;
 
     /** Не null, пока VPN включён. */
     static volatile VpnEngine engine;
@@ -40,14 +51,27 @@ public final class LocalVpnService extends VpnService {
     static volatile String error;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private int restarts;
+    private long lastRestart;
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile Network network;
     /** Сеть появилась, но её адреса ещё не известны. Используется только в потоке обратных вызовов. */
     private boolean networkChanged;
+    /**
+     * Адреса IPv4 в этой сети. Мобильный оператор может сменить адрес, не меняя сеть, и старые
+     * соединения тогда мертвы. Временные адреса IPv6 меняются постоянно, на них не смотрим.
+     */
+    private Set<InetAddress> addresses = Collections.emptySet();
 
     /** Включает VPN, а если он уже включён — применяет новые настройки. */
     static void start(Context context) {
+        context.startForegroundService(
+                new Intent(context, LocalVpnService.class).setAction(ACTION_APPLY));
+    }
+
+    /** Включает VPN после перезагрузки телефона. Уже включённый не трогает. */
+    static void startAfterBoot(Context context) {
         context.startForegroundService(new Intent(context, LocalVpnService.class));
     }
 
@@ -68,7 +92,13 @@ public final class LocalVpnService extends VpnService {
             /** Система вызывает его сразу после onAvailable: теперь сеть можно узнать. */
             @Override
             public void onLinkPropertiesChanged(Network changed, LinkProperties link) {
-                if (!networkChanged) return;
+                Set<InetAddress> now = new HashSet<>();
+                for (LinkAddress a : link.getLinkAddresses()) {
+                    if (a.getAddress() instanceof Inet4Address) now.add(a.getAddress());
+                }
+                boolean moved = !now.containsAll(addresses);
+                addresses = now;
+                if (!networkChanged && !moved) return;
                 networkChanged = false;
                 boolean first = network == null;
                 network = changed;
@@ -90,12 +120,27 @@ public final class LocalVpnService extends VpnService {
         }
         // Сюда же приходит система: режим «Постоянный VPN» и перезапуск после нехватки памяти.
         try {
-            startForeground(NOTIFICATION, notification());
-            startEngine();
+            showNotification();
+            boolean apply = intent != null && ACTION_APPLY.equals(intent.getAction());
+            // Система может прислать запуск и работающему VPN: новый туннель оборвал бы соединения.
+            if (apply || engine == null) {
+                main.removeCallbacksAndMessages(null);
+                startEngine();
+                new Settings(this).setEnabled(true);
+            }
             return START_STICKY;
         } catch (IOException | RuntimeException e) {
             shutDown(getString(R.string.error_start, describe(e)));
             return START_NOT_STICKY;
+        }
+    }
+
+    private void showNotification() {
+        try {
+            startForeground(NOTIFICATION, notification());
+        } catch (IllegalStateException e) {
+            // Android 12+ может не разрешить это, перезапуская службу в фоне. Туннель всё равно нужен.
+            if (Build.VERSION.SDK_INT < 31) throw e;
         }
     }
 
@@ -140,16 +185,44 @@ public final class LocalVpnService extends VpnService {
 
     static DnsResolver resolver(Settings.Dns dns, ConnectivityManager connectivity,
             Supplier<Network> network) {
-        if (dns != Settings.Dns.SYSTEM) return new AddressFinder(new DohResolver(dns.urls));
-        return new AddressFinder(new PlainDnsResolver(() -> {
+        DnsResolver system = new PlainDnsResolver(() -> {
             LinkProperties link = connectivity.getLinkProperties(network.get());
             return link == null ? Collections.emptyList() : link.getDnsServers();
-        }));
+        });
+        if (dns == Settings.Dns.SYSTEM) return new AddressFinder(system);
+        DnsResolver encrypted = new DohResolver(dns.urls);
+        // Если сервер выбран вручную, провайдеру вопросы не отдаём.
+        return new AddressFinder(dns == Settings.Dns.AUTO
+                ? new FallbackResolver(encrypted, system) : encrypted);
     }
 
     private void onTunnelLost(Throwable cause) {
-        main.post(() -> shutDown(getString(R.string.error_lost,
-                cause == null ? "" : describe(cause))));
+        main.post(() -> restart(cause));
+    }
+
+    /** Туннель пропал не по воле пользователя: включаем его снова. */
+    private void restart(Throwable cause) {
+        VpnEngine lost = engine;
+        if (lost == null || lost.isRunning()) return; // уже выключен или заменён
+        if (prepare(this) != null) { // пользователь включил другой VPN
+            shutDown(null);
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastRestart > STABLE_MS) restarts = 0;
+        if (restarts == RESTART_DELAYS_MS.length) {
+            shutDown(getString(R.string.error_lost, cause == null ? "" : describe(cause)));
+            return;
+        }
+        long delay = RESTART_DELAYS_MS[restarts++];
+        lastRestart = now + delay;
+        main.postDelayed(() -> {
+            try {
+                startEngine();
+            } catch (IOException | RuntimeException e) {
+                restart(e);
+            }
+        }, delay);
     }
 
     private static String describe(Throwable e) {
@@ -164,6 +237,9 @@ public final class LocalVpnService extends VpnService {
 
     private void shutDown(String reason) {
         error = reason;
+        // Сбой — не решение пользователя: после перезагрузки телефона попробуем снова.
+        if (reason == null) new Settings(this).setEnabled(false);
+        main.removeCallbacksAndMessages(null);
         stopEngine();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -177,6 +253,7 @@ public final class LocalVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
+        main.removeCallbacksAndMessages(null);
         connectivity.unregisterNetworkCallback(networkCallback);
         stopEngine();
         super.onDestroy();

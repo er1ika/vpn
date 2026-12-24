@@ -40,18 +40,18 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
-      - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug 2>&1 | tee gradle.log
+      - run: ./gradlew --no-daemon testReleaseUnitTest lintRelease assembleRelease 2>&1 | tee gradle.log
         shell: bash # включает pipefail
       - name: Показать ошибки в сводке запуска
         if: failure()
         run: |
           grep -hE -A3 'error:|Error:|FAILED|went wrong' gradle.log \
-            app/build/reports/lint-results-debug.txt 2>/dev/null | head -40 \
+            app/build/reports/lint-results-release.txt 2>/dev/null | head -40 \
             | python3 -c 'import sys; print("::error title=Gradle::" + sys.stdin.read().replace("%", "%25").replace("\n", "%0A"))'
       - uses: actions/upload-artifact@v4
         with:
           name: local-vpn
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
   android:
@@ -91,7 +91,7 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: ${{ matrix.profile }}
-          script: python3 tools/android-test/run.py app-debug.apk check.jar screenshots
+          script: python3 tools/android-test/run.py app-release.apk check.jar screenshots
       - uses: actions/upload-artifact@v4
         if: always()
         with:

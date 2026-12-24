@@ -126,7 +126,7 @@ public class TelegramTest {
             List<TelegramBridge.Route> routes = new ArrayList<>();
             List<Long> delays = new ArrayList<>();
             bridge.plan(2, 0, routes, delays);
-            assertEquals(spare ? 8 : 2, routes.size());
+            assertEquals(spare ? 9 : 3, routes.size());
             assertEquals("kws2-1.web.telegram.org", routes.get(0).host(true));
             assertEquals(spare, routes.stream().anyMatch(r -> r.domain != null));
             for (int k = 1; k < delays.size(); k++) assertTrue(delays.get(k) >= delays.get(k - 1));

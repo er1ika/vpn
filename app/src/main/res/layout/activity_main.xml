@@ -145,6 +145,19 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/background_row"
+                style="@style/Row">
+
+                <TextView
+                    style="@style/RowTitle"
+                    android:text="@string/background_title" />
+
+                <TextView
+                    android:id="@+id/background_value"
+                    style="@style/RowSummary" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/apps_row"
                 style="@style/Row">
 

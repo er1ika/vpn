@@ -15,6 +15,15 @@ import java.util.concurrent.ThreadLocalRandom;
 abstract class TelegramLink implements Closeable {
     static final byte[] NOTHING = new byte[0];
 
+    /** Свой у каждого соединения; закрывается вместе с ним. */
+    final Selector selector;
+    /** Номер способа маскировки, с которым соединение открыто. */
+    int method;
+
+    TelegramLink(Selector selector) {
+        this.selector = selector;
+    }
+
     /** Ставит данные приложения в очередь. */
     abstract void queue(byte[] data, int off, int length);
 
@@ -41,6 +50,7 @@ abstract class TelegramLink implements Closeable {
         private final ByteBuffer buffer = ByteBuffer.allocate(32 * 1024);
 
         Direct(SocketChannel channel, Selector selector) throws IOException {
+            super(selector);
             this.channel = channel;
             key = channel.register(selector, 0);
         }
@@ -80,10 +90,14 @@ abstract class TelegramLink implements Closeable {
         @Override
         public void close() {
             VpnEngine.closeQuietly(channel);
+            VpnEngine.closeQuietly(selector);
         }
     }
 
-    /** Вход, через который работает Telegram в браузере: WebSocket поверх HTTPS или HTTP. */
+    /**
+     * Вход, через который работает Telegram в браузере: WebSocket поверх HTTPS или HTTP. Первым «пинг»
+     * не посылаем: на любой служебный кадр настоящий вход обрывает соединение.
+     */
     static final class Web extends TelegramLink {
         private static final int BINARY = 2;
         private static final int CLOSE = 8;
@@ -109,7 +123,8 @@ abstract class TelegramLink implements Closeable {
         private final ByteArrayOutputStream received = new ByteArrayOutputStream();
         private final ByteArrayOutputStream service = new ByteArrayOutputStream();
 
-        Web(Wire wire, int datacenter) {
+        Web(Wire wire, Selector selector, int datacenter) {
+            super(selector);
             this.wire = wire;
             this.datacenter = datacenter;
         }
@@ -246,6 +261,7 @@ abstract class TelegramLink implements Closeable {
         @Override
         public void close() {
             wire.close();
+            VpnEngine.closeQuietly(selector);
         }
     }
 }
