@@ -203,13 +203,16 @@ public final class EngineHarness {
             probe(args[1].split(","), args[2]);
             return;
         }
+        if (args[0].equals("relays")) {
+            relays();
+            System.exit(0);
+        }
         if (args[0].equals("telegram")) { // запускайте с -Dstdout.encoding=UTF-8
             for (String line : TelegramProbe.report(new EngineConfig(null, true, true),
                     new DohResolver("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"),
                     new MemoryStore())) {
                 System.out.println(line);
             }
-            relays();
             System.exit(0);
         }
         Desync desync = args[1].equals("AUTO") ? null : Desync.valueOf(args[1]);

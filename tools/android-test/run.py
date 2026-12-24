@@ -177,7 +177,13 @@ def check_fake():
 
 
 def checked():
-    last["check"] = " ".join(re.findall(r'text="([^"]+)"', screen()))
+    top = screen()
+    shell("input swipe 200 600 200 200")  # на маленьком экране видны не все сайты
+    time.sleep(1)
+    bottom = screen()
+    shell("input swipe 200 200 200 600")
+    time.sleep(1)
+    last["check"] = " ".join(re.findall(r'text="([^"]+)"', top + bottom)) if top and bottom else ""
     return last["check"] or "Проверяем"  # снимок экрана мог не получиться
 
 
@@ -266,8 +272,9 @@ def main():
     tap("Проверить YouTube, Telegram, Instagram, Discord")
     wait_for("сайты проверены", lambda: "Проверяем" not in checked(), 200)
     screenshot("3-check")
-    if last["check"].count("Открывается") != 5:
-        raise AssertionError("проверка сайтов")
+    for site in ("YouTube", "Telegram", "Instagram", "Discord", "ChatGPT"):
+        if f"{site} Открывается" not in last["check"]:
+            raise AssertionError(f"проверка сайтов: {site}")
     shell("input keyevent BACK")
     time.sleep(1)
 

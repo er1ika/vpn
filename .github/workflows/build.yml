@@ -29,6 +29,12 @@ jobs:
           java --enable-native-access=ALL-UNNAMED -Dstdout.encoding=UTF-8 \
             -cp "$RUNNER_TEMP/classes" EngineHarness telegram | tee telegram.txt
           python3 -c 'print("::notice title=Входы в Telegram::" + open("telegram.txt").read().replace("\n", "%0A"))'
+      - name: Отвечают ли посредники для сайтов, закрытых для России
+        continue-on-error: true
+        run: |
+          java --enable-native-access=ALL-UNNAMED -Dstdout.encoding=UTF-8 \
+            -cp "$RUNNER_TEMP/classes" EngineHarness relays | tee relays.txt
+          python3 -c 'print("::notice title=Посредники::" + open("relays.txt").read().replace("\n", "%0A"))'
 
   apk:
     name: APK
