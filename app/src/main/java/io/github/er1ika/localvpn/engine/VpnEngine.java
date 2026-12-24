@@ -152,6 +152,11 @@ public final class VpnEngine {
         return bytesDown;
     }
 
+    /** Проверяет Telegram внутри работающего VPN: темп подключений у них общий. Блокирует поток. */
+    public Map<Integer, TelegramProbe.Way> checkTelegram() throws InterruptedException {
+        return TelegramProbe.check(telegram);
+    }
+
     /** Соединения самого приложения Telegram с момента включения VPN. */
     public TelegramStats telegramStats() {
         return telegram.stats;

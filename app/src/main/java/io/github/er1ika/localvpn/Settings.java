@@ -60,7 +60,8 @@ final class Settings {
     private static final String TELEGRAM_SPARE = "telegram_spare";
     private static final String RELAYS = "relays";
     private static final String EXCLUDED_APPS = "excluded_apps";
-    private static final String ENABLED = "enabled";
+    private static final String BOOT = "boot";
+    private static final String SERVERS_ASKED = "servers_asked";
     private static final String BATTERY_ASKED = "battery_asked";
 
     private final SharedPreferences prefs;
@@ -95,7 +96,7 @@ final class Settings {
 
     /** Без посторонних серверов в России обычно открываются только два датацентра из пяти. */
     boolean telegramSpare() {
-        return prefs.getBoolean(TELEGRAM_SPARE, true);
+        return prefs.getBoolean(TELEGRAM_SPARE, false);
     }
 
     void setTelegramSpare(boolean value) {
@@ -104,20 +105,35 @@ final class Settings {
 
     /** Открывать ли через посредников сайты, которые сами закрыты для России. */
     boolean relays() {
-        return prefs.getBoolean(RELAYS, true);
+        return prefs.getBoolean(RELAYS, false);
     }
 
     void setRelays(boolean value) {
         prefs.edit().putBoolean(RELAYS, value).apply();
     }
 
-    /** Был ли VPN включён: после перезагрузки телефона его нужно вернуть. */
-    boolean enabled() {
-        return prefs.getBoolean(ENABLED, false);
+    /** Какое по счёту включение телефона шло, когда пользователь включил VPN. */
+    int boot() {
+        return prefs.getInt(BOOT, -1);
     }
 
-    void setEnabled(boolean value) {
-        prefs.edit().putBoolean(ENABLED, value).apply();
+    void setBoot(int value) {
+        prefs.edit().putInt(BOOT, value).apply();
+    }
+
+    /** Без согласия пользователя к чужим серверам не обращаемся. */
+    boolean serversAsked() {
+        return prefs.getBoolean(SERVERS_ASKED, false);
+    }
+
+    void setServers(boolean allowed) {
+        prefs.edit().putBoolean(SERVERS_ASKED, true).putBoolean(TELEGRAM_SPARE, allowed)
+                .putBoolean(RELAYS, allowed).apply();
+    }
+
+    /** Всё, от чего зависит результат проверки сайтов. */
+    String fingerprint() {
+        return dns() + " " + mode() + " " + telegramSpare() + " " + relays();
     }
 
     /** Просили ли уже не выключать приложение ради экономии заряда: сами спрашиваем один раз. */

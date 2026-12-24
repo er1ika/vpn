@@ -48,7 +48,7 @@ def screen():
 
 
 def tap(text, up=False):
-    pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+    pattern = (r'(?:text|content-desc)="(?i:%s)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
     for attempt in range(10):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
@@ -217,7 +217,8 @@ def check_survival():
     if shell(f"pidof {PACKAGE}") != pid:
         raise AssertionError("вместо туннеля перезапустилось всё приложение")
     name = tunnel_name()
-    shell(f"am broadcast -a android.intent.action.BOOT_COMPLETED -n {PACKAGE}/.BootReceiver")
+    start = f"am start-foreground-service -a android.net.VpnService -n {PACKAGE}/.LocalVpnService"
+    shell(start)  # так VPN запускает сама система в режиме «Постоянный VPN»
     time.sleep(3)
     if tunnel_name() != name:
         raise AssertionError("лишний запуск пересоздал работающий туннель")
@@ -228,12 +229,20 @@ def check_survival():
              not in ("", pid) and tunnel_name() and dns_works() and http_works(), 90)
     shell(f"am force-stop {PACKAGE}")
     wait_for("приложение остановлено", lambda: not tunnel_name())
-    shell("am broadcast --include-stopped-packages -a android.intent.action.BOOT_COMPLETED"
-          f" -n {PACKAGE}/.BootReceiver")
-    wait_for("VPN включился после перезагрузки",
-             lambda: tunnel_name() and dns_works() and http_works(), 60)
+    shell(start)
+    wait_for("система вернула VPN", lambda: tunnel_name() and dns_works() and http_works(), 60)
+    shell(f"am force-stop {PACKAGE}")
+    wait_for("приложение остановлено", lambda: not tunnel_name())
+    boots = shell("settings get global boot_count")
+    shell("settings put global boot_count 1000")  # телефон выключили и включили
+    shell(start)
+    time.sleep(5)
+    if tunnel_name():
+        raise AssertionError("после выключения телефона VPN включился сам")
+    shell(f"settings put global boot_count {boots}")
     shell(f"am start -W -n {PACKAGE}/.MainActivity")
-    wait_for("экран снова показывает «Включён»", lambda: "Включён" in screen())
+    tap("Включить VPN")
+    wait_for("VPN снова включён", lambda: tunnel_name() and dns_works() and http_works(), 60)
 
 
 def main():
@@ -247,6 +256,8 @@ def main():
     # Заменяет системный диалог согласия на VPN.
     shell(f"appops set {PACKAGE} ACTIVATE_VPN allow")
     shell(f"am start -W -n {PACKAGE}/.MainActivity")
+    wait_for("вопрос о чужих серверах", lambda: "Чужие серверы" in screen())
+    tap("Разрешить")
     wait_for("главный экран", lambda: "Выключен" in screen())
     screenshot("1-off")
 

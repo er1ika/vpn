@@ -71,11 +71,6 @@ public final class LocalVpnService extends VpnService {
                 new Intent(context, LocalVpnService.class).setAction(ACTION_APPLY));
     }
 
-    /** Включает VPN после перезагрузки телефона. Уже включённый не трогает. */
-    static void startAfterBoot(Context context) {
-        context.startForegroundService(new Intent(context, LocalVpnService.class));
-    }
-
     static void stop(Context context) {
         context.startService(new Intent(context, LocalVpnService.class).setAction(ACTION_STOP));
     }
@@ -123,17 +118,30 @@ public final class LocalVpnService extends VpnService {
         try {
             showNotification();
             boolean apply = intent != null && ACTION_APPLY.equals(intent.getAction());
+            Settings settings = new Settings(this);
+            if (apply) {
+                settings.setBoot(bootCount());
+            } else if (settings.boot() != bootCount()) {
+                // Телефон выключали: после этого VPN включает только сам пользователь.
+                shutDown(null);
+                return START_NOT_STICKY;
+            }
             // Система может прислать запуск и работающему VPN: новый туннель оборвал бы соединения.
             if (apply || engine == null) {
                 main.removeCallbacksAndMessages(null);
                 startEngine();
-                new Settings(this).setEnabled(true);
             }
             return START_STICKY;
         } catch (IOException | RuntimeException e) {
             shutDown(getString(R.string.error_start, describe(e)));
             return START_NOT_STICKY;
         }
+    }
+
+    /** Сколько раз включали телефон. */
+    private int bootCount() {
+        return android.provider.Settings.Global.getInt(getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT, 0);
     }
 
     private void showNotification() {
@@ -147,19 +155,13 @@ public final class LocalVpnService extends VpnService {
 
     private void startEngine() throws IOException {
         Settings settings = new Settings(this);
-        Builder builder = new Builder()
-                .setSession(getString(R.string.app_name))
-                .setMtu(EngineConfig.MTU)
-                .addAddress(EngineConfig.TUN_ADDRESS, 30)
-                .addDnsServer(EngineConfig.DNS_ADDRESS)
-                .addRoute(EngineConfig.DNS_ADDRESS, 32)
-                .setConfigureIntent(openApp());
-        for (Route route : Route.all()) builder.addRoute(route.address, route.prefix);
-        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false); // лимит — как у самой сети
-        exclude(builder, getPackageName()); // иначе трафик движка вернулся бы в него же
-        for (String app : settings.excludedApps()) exclude(builder, app);
-
-        ParcelFileDescriptor descriptor = builder.establish();
+        ParcelFileDescriptor descriptor;
+        try {
+            descriptor = builder(settings).addAddress(EngineConfig.TUN_ADDRESS_6, 126)
+                    .addRoute(EngineConfig.ROUTE_6, EngineConfig.ROUTE_6_PREFIX).establish();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            descriptor = builder(settings).establish(); // на телефоне нет IPv6
+        }
         if (descriptor == null) throw new IOException(getString(R.string.error_no_permission));
         AndroidTun tun = new AndroidTun(descriptor);
         VpnEngine next = new VpnEngine(tun,
@@ -174,6 +176,21 @@ public final class LocalVpnService extends VpnService {
         if (previous == null) startedAt = SystemClock.elapsedRealtime();
         else previous.stop();
         error = null;
+    }
+
+    private Builder builder(Settings settings) {
+        Builder builder = new Builder()
+                .setSession(getString(R.string.app_name))
+                .setMtu(EngineConfig.MTU)
+                .addAddress(EngineConfig.TUN_ADDRESS, 30)
+                .addDnsServer(EngineConfig.DNS_ADDRESS)
+                .addRoute(EngineConfig.DNS_ADDRESS, 32)
+                .setConfigureIntent(openApp());
+        for (Route route : Route.all()) builder.addRoute(route.address, route.prefix);
+        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false); // лимит — как у самой сети
+        exclude(builder, getPackageName()); // иначе трафик движка вернулся бы в него же
+        for (String app : settings.excludedApps()) exclude(builder, app);
+        return builder;
     }
 
     private static void exclude(Builder builder, String app) {
@@ -240,8 +257,6 @@ public final class LocalVpnService extends VpnService {
 
     private void shutDown(String reason) {
         error = reason;
-        // Сбой — не решение пользователя: после перезагрузки телефона попробуем снова.
-        if (reason == null) new Settings(this).setEnabled(false);
         main.removeCallbacksAndMessages(null);
         stopEngine();
         stopForeground(STOP_FOREGROUND_REMOVE);
