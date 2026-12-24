@@ -50,7 +50,7 @@ def screen():
 def tap(text, up=False):
     pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
-    for attempt in range(6):  # экран может ещё прокручиваться
+    for attempt in range(10):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
         if match:
             break
