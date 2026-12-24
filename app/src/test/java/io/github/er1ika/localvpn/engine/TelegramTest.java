@@ -32,6 +32,21 @@ public class TelegramTest {
     }
 
     @Test
+    public void datacenterOfUnknownAddress() {
+        assertEquals(-4, Telegram.datacenter(ip("149.154.165.120"))); // его раздаёт сам Telegram
+        byte[] header = Arrays.copyOf(Telegram.hello(), Telegram.HEADER);
+        int unknown = ip("149.154.161.7");
+        for (int number : new int[] {1, -5, 203}) {
+            byte[] numbered = Telegram.withDatacenter(header, number);
+            assertEquals(number, Telegram.datacenter(unknown, numbered));
+            assertEquals(2, Telegram.datacenter(ip("149.154.167.51"), numbered)); // адрес важнее
+        }
+        for (int number : new int[] {0, 6, 10_002, -300}) { // случайные байты
+            assertEquals(0, Telegram.datacenter(unknown, Telegram.withDatacenter(header, number)));
+        }
+    }
+
+    @Test
     public void header() {
         byte[] hello = Telegram.hello();
         assertEquals(Telegram.ABRIDGED, Telegram.framing(hello));
@@ -126,13 +141,16 @@ public class TelegramTest {
             List<TelegramBridge.Route> routes = new ArrayList<>();
             List<Long> delays = new ArrayList<>();
             bridge.plan(2, 0, routes, delays);
-            assertEquals(spare ? 9 : 3, routes.size());
+            assertEquals(spare ? 11 : 3, routes.size());
             assertEquals("kws2-1.web.telegram.org", routes.get(0).host(true));
             assertEquals(spare, routes.stream().anyMatch(r -> r.domain != null));
+            assertEquals(0, (long) delays.get(0));
             for (int k = 1; k < delays.size(); k++) assertTrue(delays.get(k) >= delays.get(k - 1));
             routes.clear();
+            delays.clear();
             bridge.plan(Telegram.MEDIA_DATACENTER, 0, routes, delays); // веб-входа нет
-            assertEquals(spare ? 7 : 1, routes.size());
+            assertEquals(spare ? 9 : 1, routes.size());
+            assertEquals(0, (long) delays.get(0)); // ждать лучшего пути незачем
         }
     }
 }

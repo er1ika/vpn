@@ -50,7 +50,7 @@ def screen():
 def tap(text, up=False):
     pattern = (r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
                % re.escape(text))
-    for attempt in range(6):  # экран может ещё прокручиваться
+    for attempt in range(10):  # экран может ещё прокручиваться
         match = re.search(pattern, screen())
         if match:
             break
@@ -91,7 +91,8 @@ def check_https():
 
 
 DATACENTERS = ("149.154.175.50", "149.154.167.51", "149.154.175.100", "149.154.167.91", "149.154.171.5")
-ENTRANCES = ("149.154.174.100", "149.154.167.220", "149.154.167.99", "149.154.170.100")
+ENTRANCES = ("149.154.174.100", "149.154.174.200", "149.154.175.209", "149.154.167.220",
+             "149.154.167.99", "149.154.170.100", "149.154.170.200", "149.154.170.96")
 
 
 def telegram_answers():
@@ -117,7 +118,7 @@ def watched_connections():
 
 
 def check_spare():
-    """Запасной путь включают на ходу, когда закрыт и веб-вход. Остальное обязано работать."""
+    """Веб-вход закрылся на ходу: запасной путь включается сам. Остальное обязано работать."""
     # Поддельный пакет в этой сети доходит до сервера и ломает HTTPS сам по себе.
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Срочный байт" in screen())  # открыт на выбранном
@@ -125,8 +126,6 @@ def check_spare():
     time.sleep(2)
     check_https()
     block(ENTRANCES)
-    tap("Запасной путь для Telegram")
-    time.sleep(3)
     check_https()
     answers = telegram_answers()
     print(f"::notice title=Запасной путь Telegram::{last['telegram']}".replace("\n", "%0A"))
@@ -178,7 +177,13 @@ def check_fake():
 
 
 def checked():
-    last["check"] = " ".join(re.findall(r'text="([^"]+)"', screen()))
+    top = screen()
+    shell("input swipe 200 600 200 200")  # на маленьком экране видны не все сайты
+    time.sleep(1)
+    bottom = screen()
+    shell("input swipe 200 200 200 600")
+    time.sleep(1)
+    last["check"] = " ".join(re.findall(r'text="([^"]+)"', top + bottom)) if top and bottom else ""
     return last["check"] or "Проверяем"  # снимок экрана мог не получиться
 
 
@@ -267,8 +272,9 @@ def main():
     tap("Проверить YouTube, Telegram, Instagram, Discord")
     wait_for("сайты проверены", lambda: "Проверяем" not in checked(), 200)
     screenshot("3-check")
-    if last["check"].count("Открывается") != 4:
-        raise AssertionError("проверка сайтов")
+    for site in ("YouTube", "Telegram", "Instagram", "Discord", "ChatGPT"):
+        if f"{site} Открывается" not in last["check"]:
+            raise AssertionError(f"проверка сайтов: {site}")
     shell("input keyevent BACK")
     time.sleep(1)
 
@@ -313,8 +319,13 @@ def main():
 
     crashes = adb("logcat", "-d", "-b", "crash")
     if PACKAGE in crashes:
-        raise AssertionError(crashes)
-    hidden = [x for x in adb("logcat", "-d").splitlines() if "getFileDescriptor$" in x]
+        raise AssertionError("приложение падало: " + crashes[:6000])
+    lines = adb("logcat", "-d").splitlines()
+    contained = [i for i, x in enumerate(lines) if "ошибка в потоке" in x or "ошибка в одном" in x]
+    if contained:  # приложение не упало, но причину нужно найти
+        text = "%0A".join(lines[contained[0]:contained[0] + 25]).replace("\r", "")
+        print(f"::warning title=Ошибка в отдельном потоке::{text}")
+    hidden = [x for x in lines if "getFileDescriptor$" in x]
     if hidden:
         print(f"::notice title=Скрытый API::{hidden[0]}")
 
@@ -331,6 +342,13 @@ except Exception as e:
     important = [x for x in log.splitlines() if "AndroidRuntime: " in x and " E " in x][-25:]
     print("\n".join(important))
     # Аннотация видна на странице запуска без открытия журнала.
-    message = "%0A".join([f"{type(e).__name__}: {e}"[:1500], str(last), *important])
+    # Как система обошлась с приложением: убила, перезапустила или отказалась.
+    fate = [x for x in log.splitlines() if PACKAGE in x and re.search(
+        r"ActivityManager|ActivityTaskManager|am_|Vpn|libc|DEBUG|lowmemorykiller|Zygote", x)][-40:]
+    pid = shell(f"pidof {PACKAGE}", check=False)
+    native = adb("logcat", "-d", "-b", "crash", check=False)[-5000:]
+    message = "\n".join([f"{type(e).__name__}: {e}", *important, f"pid: {pid}, {tunnel_name()}",
+                         *fate, native, str(last)])
+    message = message.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
     print(f"::error title=Проверка на Android::{message}")
     sys.exit(1)

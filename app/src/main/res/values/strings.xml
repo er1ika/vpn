@@ -28,6 +28,7 @@
     <string name="check_no_connection">Сервер недоступен: похоже на блокировку по IP-адресу. Работающих адресов не нашлось.</string>
     <string name="check_no_answer">Ни один способ не подошёл</string>
     <string name="check_frozen">Начинает загружаться, но обрывается. Ни один способ не подошёл.</string>
+    <string name="check_refused">Соединение есть, но сайт видит российский адрес и не пускает. Проверьте, что включены «Сайты, закрытые для России». Если включены, серверы-посредники сейчас не отвечают.</string>
     <string name="telegram_ok">Открывается. Прокси не нужен: если он включён в самом Telegram, выключите его.</string>
     <string name="telegram_partial">Открывается, но часть фото, видео и стикеров может не загрузиться: закрыто %1$d из %2$d входов.</string>
     <!-- Порядок совпадает с TelegramProbe.Way. -->
@@ -47,7 +48,9 @@
     <string name="quic_title">Отключить QUIC</string>
     <string name="quic_summary">Нужно для маскировки: видео и сайты перейдут на обычный HTTPS</string>
     <string name="telegram_title">Запасной путь для Telegram</string>
-    <string name="telegram_summary">Если обычный вход закрыт. Идёт через чужие серверы: прочитать переписку они не могут, но видят ваш IP-адрес и что вы пользуетесь Telegram. Провайдер тоже может это заметить.</string>
+    <string name="telegram_summary">Включается сам, если официальный вход закрыт. Идёт через чужие серверы: прочитать переписку они не могут, но видят ваш IP-адрес и что вы пользуетесь Telegram.</string>
+    <string name="relays_title">Сайты, закрытые для России</string>
+    <string name="relays_summary">ChatGPT, Gemini, Claude, Spotify, Notion и другие идут через чужие серверы GeoHide, как с изменённым файлом hosts. Пароли и страницы эти серверы не видят, но видят ваш IP-адрес и имя сайта. Остальные сайты идут без них.</string>
     <string name="background_title">Работа без остановок</string>
     <string name="background_on">Android не остановит VPN ради экономии заряда</string>
     <string name="background_off">Android может остановить VPN, чтобы сэкономить заряд. Нажмите, чтобы запретить.</string>
@@ -65,7 +68,7 @@
         <item quantity="other">%d приложения</item>
     </plurals>
 
-    <string name="about">Всё работает на этом телефоне, без VPN-сервера. Поэтому IP-адрес и страна не меняются: сайты, закрытые для вашей страны, так не открыть.</string>
+    <string name="about">Всё работает на этом телефоне, без своего VPN-сервера. Ваш IP-адрес не меняется. Чужие серверы используются только там, где без них не открыть: их можно выключить двумя переключателями выше.</string>
 
     <!-- Порядок совпадает с Settings.Dns -->
     <string-array name="dns_names">

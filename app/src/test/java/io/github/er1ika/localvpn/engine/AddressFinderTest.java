@@ -33,7 +33,7 @@ public class AddressFinderTest {
         byte[] response = {1, 2, 3};
         AddressFinder finder = new AddressFinder(q -> response, q -> {
             throw new AssertionError("лишний запрос");
-        });
+        }, null);
         assertArrayEquals(response, finder.resolve(DnsMessage.query("example.com")));
     }
 
@@ -51,5 +51,47 @@ public class AddressFinderTest {
         assertEquals(query.length + 22, subnet.length);
         query[query.length - 3] = 28; // AAAA
         assertNull(DnsMessage.addressQuestion(query));
+    }
+
+    @Test
+    public void telegramSites() throws Exception {
+        AddressFinder finder = new AddressFinder(q -> {
+            throw new AssertionError("DNS тут не нужен");
+        }, q -> null, null);
+        for (String site : new String[] {"t.me", "web.telegram.org", "api.telegram.org"}) {
+            assertArrayEquals(new byte[] {(byte) 149, (byte) 154, (byte) 167, (byte) 220},
+                    DnsMessage.addresses(finder.resolve(DnsMessage.query(site))).get(0));
+        }
+    }
+
+    @Test
+    public void relaysAreOnlyForClosedSites() throws Exception {
+        for (String host : new String[] {"chatgpt.com", "ab.chatgpt.com", "gemini.google.com"}) {
+            assertTrue(host, Relays.covers(host));
+        }
+        for (String host : new String[] {"google.com", "accounts.google.com", "notchatgpt.com",
+            "com", "youtube.com", "sberbank.ru", "discord.com", "instagram.com"}) {
+            assertFalse(host, Relays.covers(host));
+        }
+
+        int[] asked = {0};
+        Relays relays = new Relays(q -> {
+            asked[0]++;
+            throw new java.io.IOException("не отвечает");
+        });
+        byte[] own = {5, 6, 7, 8};
+        AddressFinder finder = new AddressFinder(
+                q -> DnsMessage.answer(q, java.util.Collections.singletonList(own), 60),
+                q -> null, relays);
+        // Без посредников сайт получает обычный адрес, а их DNS какое-то время не спрашиваем.
+        for (int i = 0; i < 3; i++) {
+            assertArrayEquals(own, DnsMessage.addresses(
+                    finder.resolve(DnsMessage.query("chatgpt.com"))).get(0));
+        }
+        finder.resolve(DnsMessage.query("example.com"));
+        assertEquals(1, asked[0]);
+        finder.reset();
+        finder.resolve(DnsMessage.query("chatgpt.com"));
+        assertEquals(2, asked[0]);
     }
 }

@@ -23,7 +23,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Подменяет заблокированные адреса серверов Meta (Instagram, Facebook, WhatsApp) и YouTube рабочими.
+ * Подменяет закрытые адреса рабочими: у Meta (Instagram, Facebook, WhatsApp), YouTube, Discord и
+ * сайтов Telegram — адресами тех же компаний, а у сайтов, закрытых для России, — {@link Relays}.
  *
  * <p>Провайдеры закрывают часть этих адресов целиком, и маскировка имени тут бессильна. Но серверы
  * этих компаний стоят по всему миру и взаимозаменяемы, а DNS выдаёт ближайшие. Неотвечающие из ответа
@@ -44,7 +45,26 @@ public final class AddressFinder implements DnsResolver {
         "youtubekids.com", "youtubei.googleapis.com", "youtube.googleapis.com",
         "jnn-pa.googleapis.com", "yt3.googleusercontent.com",
     };
+    /** Их отдаёт любой из адресов Cloudflare, выделенных Discord. Серверы звонков сюда не входят. */
+    private static final String[] DISCORD_DOMAINS = {
+        "discord.com", "discordapp.com", "discordapp.net",
+    };
+    /**
+     * Все эти сайты Telegram отдаёт и адрес {@link Telegram#SPARE_WEBSITE}, а выданные DNS закрыты.
+     * Список — как в файле hosts проекта https://github.com/Flowseal/zapret-discord-youtube.
+     */
+    private static final java.util.Set<String> TELEGRAM_SITES = new java.util.HashSet<>(Arrays.asList((
+            "telegram.org t.me telegram.me telegram.dog telegram.space telesco.pe tg.dev "
+            + "api.telegram.org core.telegram.org my.telegram.org desktop.telegram.org "
+            + "macos.telegram.org td.telegram.org oauth.telegram.org oauth.tg.dev web.telegram.org "
+            + "cdn.telesco.pe cdn1.telesco.pe cdn2.telesco.pe cdn3.telesco.pe cdn4.telesco.pe "
+            + "cdn5.telesco.pe cdn6.telesco.pe kws2.web.telegram.org kws2-1.web.telegram.org "
+            + "kws4.web.telegram.org kws4-1.web.telegram.org zws2.web.telegram.org "
+            + "zws2-1.web.telegram.org zws4.web.telegram.org zws4-1.web.telegram.org "
+            + "venus.web.telegram.org venus-1.web.telegram.org vesta.web.telegram.org "
+            + "vesta-1.web.telegram.org").split(" ")));
     private static final String YOUTUBE = "www.youtube.com";
+    private static final String DISCORD = "discord.com";
     private static final String INSTAGRAM = "scontent.cdninstagram.com";
     private static final String FACEBOOK_MEDIA = "scontent.xx.fbcdn.net";
     /** Эти имена обслуживают те же серверы, что и {@link #INSTAGRAM}. */
@@ -68,6 +88,8 @@ public final class AddressFinder implements DnsResolver {
         KNOWN.put(YOUTUBE, new String[] {"142.251.154.13", "142.251.147.6", "142.251.156.119",
             "142.251.150.4", "142.251.152.13", "142.251.145.6", "142.251.151.119", "172.217.113.4",
             "172.217.116.4", "172.217.119.4", "192.178.40.6", "192.178.41.6"});
+        KNOWN.put(DISCORD, new String[] {"162.159.128.233", "162.159.135.232", "162.159.137.232",
+            "162.159.138.232"});
     }
 
     private static final int CONNECT_TIMEOUT_MS = 1_500;
@@ -97,27 +119,29 @@ public final class AddressFinder implements DnsResolver {
     private final DnsResolver resolver;
     /** Должен учитывать сеть, от имени которой задан вопрос (EDNS Client Subnet). */
     private final DnsResolver worldwide;
+    /** Посредники для сайтов, закрытых для России; null — пользователь их не хочет. */
+    private final Relays relays;
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
-    private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
-        Thread t = new Thread(task, "address");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService workers = Executors.newCachedThreadPool(
+            task -> Threads.create(task, "address"));
 
-    public AddressFinder(DnsResolver resolver) {
-        this(resolver, new DohResolver("https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query"));
+    public AddressFinder(DnsResolver resolver, Relays relays) {
+        this(resolver, new DohResolver("https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query"),
+                relays);
     }
 
-    public AddressFinder(DnsResolver resolver, DnsResolver worldwide) {
+    public AddressFinder(DnsResolver resolver, DnsResolver worldwide, Relays relays) {
         this.resolver = resolver;
         this.worldwide = worldwide;
+        this.relays = relays;
     }
 
     @Override
     public void reset() {
         resolver.reset();
+        if (relays != null) relays.reset();
         reachable.clear();
         found.clear();
     }
@@ -133,6 +157,14 @@ public final class AddressFinder implements DnsResolver {
     @Override
     public byte[] resolve(byte[] query) throws IOException {
         String host = DnsMessage.addressQuestion(query);
+        if (host != null && TELEGRAM_SITES.contains(host)) {
+            return answer(query, Collections.singletonList(
+                    Packets.intToBytes(Telegram.SPARE_WEBSITE)));
+        }
+        if (host != null && relays != null && Relays.covers(host)) {
+            List<byte[]> addresses = relay(query);
+            if (!addresses.isEmpty()) return answer(query, addresses);
+        }
         if (host == null || !covers(host)) return resolver.resolve(query);
         String source = sourceFor(host);
         Checked<byte[]> known = found.get(source);
@@ -148,12 +180,22 @@ public final class AddressFinder implements DnsResolver {
         return other.length == 0 ? response : answer(query, Collections.singletonList(other));
     }
 
+    /** Отвечающие посредники; пусто — без них. */
+    private List<byte[]> relay(byte[] query) {
+        try {
+            return reachable(DnsMessage.addresses(relays.resolve(query)));
+        } catch (IOException e) {
+            return Collections.emptyList();
+        }
+    }
+
     private static byte[] answer(byte[] query, List<byte[]> addresses) {
         return DnsMessage.answer(query, addresses, ANSWER_TTL_SECONDS);
     }
 
     static boolean covers(String host) {
-        return belongs(host, DOMAINS) || belongs(host, YOUTUBE_DOMAINS);
+        return belongs(host, DOMAINS) || belongs(host, YOUTUBE_DOMAINS)
+                || belongs(host, DISCORD_DOMAINS);
     }
 
     private static boolean belongs(String host, String[] domains) {
@@ -169,6 +211,7 @@ public final class AddressFinder implements DnsResolver {
      */
     static String sourceFor(String host) {
         if (belongs(host, YOUTUBE_DOMAINS)) return YOUTUBE;
+        if (belongs(host, DISCORD_DOMAINS)) return DISCORD;
         if (host.endsWith(".cdninstagram.com") || INSTAGRAM_HOSTS.contains(host)) return INSTAGRAM;
         return host.endsWith(".fbcdn.net") ? FACEBOOK_MEDIA : host;
     }
@@ -179,8 +222,8 @@ public final class AddressFinder implements DnsResolver {
         if (known != null && known.fresh()) return known.value;
         List<byte[]> spare = new ArrayList<>();
         for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
-        // Серверы YouTube известны заранее, и спрашивать о них весь мир обычно незачем.
-        boolean spareFirst = source.equals(YOUTUBE);
+        // Эти серверы известны заранее, и спрашивать о них весь мир обычно незачем.
+        boolean spareFirst = source.equals(YOUTUBE) || source.equals(DISCORD);
         byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
         if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
         boolean success = address != null;

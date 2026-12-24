@@ -68,11 +68,7 @@ final class DnsService {
     DnsService(DnsResolver resolver) {
         this.resolver = resolver;
         workers = new ThreadPoolExecutor(WORKERS, WORKERS, 10, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(256), task -> {
-                    Thread t = new Thread(task, "dns");
-                    t.setDaemon(true);
-                    return t;
-                });
+                new LinkedBlockingQueue<>(256), task -> Threads.create(task, "dns"));
         workers.allowCoreThreadTimeOut(true);
     }
 

@@ -50,10 +50,13 @@ final class TelegramTunnel {
                 key.interestOps(0);
                 try (TelegramLink link = bridge.connect(route, target)) {
                     if (pump(route, link)) return;
+                    bridge.failed(route, 2);
+                } catch (Dialer.Unreachable e) {
+                    bridge.unreachable(route);
                 } catch (IOException e) {
-                    // Путь закрыт или оборвался. Если ответа ещё не было, пробуем снова.
+                    // Путь оборвался. Если ответа ещё не было, пробуем снова.
+                    bridge.failed(route, 2);
                 }
-                bridge.failed(route, 2);
                 failed = route;
             }
         } catch (IOException | RuntimeException e) {

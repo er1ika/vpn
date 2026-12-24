@@ -28,6 +28,8 @@ final class TcpConnection implements VpnEngine.Selectable {
      * отказ полезнее ожидания — приложение сразу перейдёт к следующему адресу.
      */
     private static final long SLOW_CONNECT_MS = 4_000;
+    /** То же для Telegram: часть соединений там теряется целиком, а новое обычно проходит. */
+    private static final long REDIAL_MS = 1_000;
     private static final long RECHECK_MS = 2_000;
     private static final long HELLO_TIMEOUT_MS = 500;
     /** Сколько соединение с адресом Telegram может молчать, пока неясно, куда его направить. */
@@ -109,6 +111,8 @@ final class TcpConnection implements VpnEngine.Selectable {
     private boolean undecided;
     private long connectDeadline;
     private long connectCheckAt;
+    /** Сколько раз подключение к адресу Telegram начато заново. */
+    private int redials;
     private boolean outputShut;
     private boolean serverFinished;
     private boolean gotResponse;
@@ -196,8 +200,15 @@ final class TcpConnection implements VpnEngine.Selectable {
         connected = false;
         connectStarted = now;
         connectDeadline = now + CONNECT_TIMEOUT_MS;
-        connectCheckAt = now + SLOW_CONNECT_MS;
+        dial(now);
+    }
+
+    private void dial(long now) {
+        boolean telegram = Telegram.covers(key.serverIp);
+        // На медленной связи ответ идёт дольше секунды, поэтому ждём с каждым разом дольше.
+        connectCheckAt = now + (telegram ? REDIAL_MS << Math.min(redials, 3) : SLOW_CONNECT_MS);
         engine.wakeAt(connectCheckAt);
+        int ip = telegram ? Telegram.website(key.serverIp, redials) : key.serverIp;
         try {
             channel = SocketChannel.open();
             channel.configureBlocking(false);
@@ -206,7 +217,7 @@ final class TcpConnection implements VpnEngine.Selectable {
             // Ответ приложению — только после настоящего подключения: иначе отказ сервера
             // выглядел бы как успешное соединение, которое сразу оборвалось.
             if (channel.connect(new InetSocketAddress(
-                    InetAddress.getByAddress(Packets.intToBytes(key.serverIp)), key.serverPort))) {
+                    InetAddress.getByAddress(Packets.intToBytes(ip)), key.serverPort))) {
                 onConnected(now);
             }
         } catch (IOException e) {
@@ -248,9 +259,9 @@ final class TcpConnection implements VpnEngine.Selectable {
         }
         undecided = false;
         helloDeadline = 0;
-        int datacenter = Telegram.datacenter(key.serverIp);
-        if (tls || start.length < Telegram.HEADER || datacenter == 0
-                || Telegram.framing(start) == 0) {
+        int datacenter = tls || start.length < Telegram.HEADER || Telegram.framing(start) == 0
+                ? 0 : Telegram.datacenter(key.serverIp, start);
+        if (datacenter == 0) {
             connect(now); // сайт или что-то незнакомое: подключаемся как обычно
             return;
         }
@@ -520,7 +531,10 @@ final class TcpConnection implements VpnEngine.Selectable {
             reset(); // приложение сразу перейдёт к другому серверу
             return true;
         }
-        engine.hops.measure(key.serverIp, key.serverPort, connectTime);
+        // Несколько подключений сразу фильтр на входе в Telegram принимает за атаку.
+        if (!Telegram.covers(key.serverIp)) {
+            engine.hops.measure(key.serverIp, key.serverPort, connectTime);
+        }
         if (strategiesTried >= Desync.AUTO_ORDER.length) {
             forgetHello();
             return false;
@@ -716,6 +730,11 @@ final class TcpConnection implements VpnEngine.Selectable {
     long tick(long now) {
         if (!connected && now >= connectDeadline) {
             serverFailed(now);
+        } else if (!connected && connectCheckAt != 0 && now >= connectCheckAt
+                && Telegram.covers(key.serverIp)) {
+            redials++;
+            VpnEngine.closeQuietly(channel);
+            dial(now);
         } else if (!connected && connectCheckAt != 0 && now >= connectCheckAt) {
             connectCheckAt = now + RECHECK_MS;
             if (engine.addresses.unreachable(key.serverIp, key.serverPort, connectStarted, now)) {
