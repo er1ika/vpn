@@ -40,12 +40,12 @@ if sys.argv[3:] == ["frozen"]:
     TELEGRAM = {ip: "freeze" if ip.endswith((".220", ".99", ".100")) else "dead" for ip in (
         *TELEGRAM, "149.154.167.99", "149.154.171.5", "149.154.175.100")}
     TELEGRAM["149.154.175.100"] = "dead"  # это датацентр, а не вход
-LOSSY = sys.argv[3:] == ["lossy"]
+LOSSY = sys.argv[3:] in (["lossy"], ["strict"])
 if LOSSY:
     TELEGRAM = {ip: "dead" for ip in (*TELEGRAM, "149.154.167.99", "149.154.171.5",
                                       "149.154.175.100")}
     TELEGRAM["149.154.167.220"] = "lossy"
-BURST = 7  # столько новых соединений в секунду проходит
+BURST = 3 if sys.argv[3:] == ["strict"] else 7  # столько новых соединений в секунду проходит
 ALLOWED = b"www.google.com"
 HOPS_BEHIND = 10
 FREEZE_AFTER = 16_000

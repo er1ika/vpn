@@ -30,6 +30,10 @@ final class TelegramTunnel {
     /** Всё, что отправило приложение до первого ответа; null — повторять уже нельзя. */
     private ByteArrayOutputStream replay = new ByteArrayOutputStream();
 
+    private long begun;
+    private boolean opened;
+    private boolean answered;
+
     TelegramTunnel(TelegramBridge bridge, SocketChannel app, TelegramBridge.Target target) {
         this.bridge = bridge;
         this.app = app;
@@ -37,12 +41,15 @@ final class TelegramTunnel {
     }
 
     void run() {
+        begun = VpnEngine.now();
         try (Selector selector = Selector.open()) {
             SelectionKey key = app.register(selector, SelectionKey.OP_READ);
             while (replay.size() < Telegram.HEADER) {
                 selector.selectedKeys().clear();
                 if (selector.select(START_TIMEOUT_MS) == 0 || readApp(null) < 0) return;
             }
+            bridge.stats.opened();
+            opened = true;
             TelegramBridge.Route failed = null;
             for (int i = 0; i < ATTEMPTS && replay != null; i++) {
                 TelegramBridge.Route route = waitForRoute(selector, key, failed);
@@ -62,6 +69,7 @@ final class TelegramTunnel {
         } catch (IOException | RuntimeException e) {
             // Закрываем соединение: приложение откроет новое.
         } finally {
+            if (opened && !answered) bridge.stats.silent();
             VpnEngine.closeQuietly(app);
         }
     }
@@ -116,6 +124,8 @@ final class TelegramTunnel {
                 if (data == null) return received > 0;
                 if (data.length > 0) {
                     if (received == 0) {
+                        answered = true;
+                        bridge.stats.answered(VpnEngine.now() - begun);
                         replay = null;
                         bridge.answered(route);
                     }

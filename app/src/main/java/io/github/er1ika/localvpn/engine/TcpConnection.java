@@ -31,6 +31,13 @@ final class TcpConnection implements VpnEngine.Selectable {
     /** То же для Telegram: часть соединений там теряется целиком, а новое обычно проходит. */
     private static final long REDIAL_MS = 1_000;
     private static final long RECHECK_MS = 2_000;
+    /**
+     * Адреса с секретом Telegram узнаёт из резервных источников. Куда ведёт такое соединение, без
+     * секрета не прочитать, поэтому пробуем напрямую, а если закрыто — быстро отказываем, чтобы
+     * приложение перешло к обычному адресу.
+     */
+    private static final long UNKNOWN_CONNECT_MS = 3_000;
+    private static final long WEBSITE_CONNECT_MS = 10_000;
     private static final long HELLO_TIMEOUT_MS = 500;
     /** Сколько соединение с адресом Telegram может молчать, пока неясно, куда его направить. */
     private static final long UNDECIDED_TIMEOUT_MS = 60_000;
@@ -263,6 +270,11 @@ final class TcpConnection implements VpnEngine.Selectable {
                 ? 0 : Telegram.datacenter(key.serverIp, start);
         if (datacenter == 0) {
             connect(now); // сайт или что-то незнакомое: подключаемся как обычно
+            boolean website = tls || start.length < Telegram.HEADER;
+            if (!website) engine.telegram.stats.unknown();
+            connectDeadline = Math.min(connectDeadline,
+                    now + (website ? WEBSITE_CONNECT_MS : UNKNOWN_CONNECT_MS));
+            engine.wakeAt(connectDeadline);
             return;
         }
         helloHandled = true; // маскировкой занимается TelegramBridge

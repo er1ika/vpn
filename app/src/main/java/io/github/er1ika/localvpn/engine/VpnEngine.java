@@ -59,6 +59,7 @@ public final class VpnEngine {
     private final Listener listener;
     private final DnsService dns;
     private final Selector selector;
+    private final Ipv6 ipv6 = new Ipv6();
     private final int dnsIp = EngineConfig.ipToInt(EngineConfig.DNS_ADDRESS);
 
     private final ArrayBlockingQueue<Packet> inbox = new ArrayBlockingQueue<>(QUEUED_PACKETS);
@@ -149,6 +150,11 @@ public final class VpnEngine {
 
     public long bytesDown() {
         return bytesDown;
+    }
+
+    /** Соединения самого приложения Telegram с момента включения VPN. */
+    public TelegramStats telegramStats() {
+        return telegram.stats;
     }
 
     public int connections() {
@@ -279,6 +285,7 @@ public final class VpnEngine {
     // ---- Разбор пакетов ----
 
     private void handlePacket(byte[] p, int length, long now) {
+        if (length >= Ipv6.HEADER && (p[0] & 0xf0) == 0x60) length = ipv6.toIpv4(p, length);
         if (length < Packets.IP_HEADER || p[0] >>> 4 != 4) return;
         int header = (p[0] & 0x0f) * 4;
         int total = Packets.readShort(p, 2);
@@ -394,6 +401,7 @@ public final class VpnEngine {
 
     void writeTun(byte[] packet) {
         try {
+            packet = ipv6.fromIpv4(packet);
             tun.write(packet, packet.length);
         } catch (IOException e) {
             // TCP повторит отправку, UDP допускает потерю. Закрытие туннеля заметит поток чтения.

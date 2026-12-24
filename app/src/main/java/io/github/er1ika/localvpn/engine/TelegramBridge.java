@@ -54,6 +54,7 @@ final class TelegramBridge {
     private static final long CONNECT_TIMEOUT_MS = 2_000;
     private static final long REDIAL_MS = 250;
     private static final int WEB_ATTEMPTS = 5;
+    private static final long WEB_GAP_MS = 500;
     /** Меньше: на тот же адрес уже идёт {@link Kind#WEB}. */
     private static final int FRONT_ATTEMPTS = 3;
     private static final int DIRECT_ATTEMPTS = 2;
@@ -274,6 +275,7 @@ final class TelegramBridge {
         }
     }
 
+    final TelegramStats stats = new TelegramStats();
     private final EngineConfig config;
     private final DnsResolver resolver;
     private final SocketControl control;
@@ -299,6 +301,7 @@ final class TelegramBridge {
     private final java.util.Set<Integer> preparing = new java.util.HashSet<>();
 
     private final Semaphore connecting = new Semaphore(PARALLEL_CONNECTS);
+    private final Map<Integer, Dialer.Pace> paces = new ConcurrentHashMap<>();
     /** Ключ — первый адрес веб-входа. */
     private final Map<String, Semaphore> dialing = new ConcurrentHashMap<>();
     private final List<byte[]> cloudflare = new ArrayList<>();
@@ -347,6 +350,7 @@ final class TelegramBridge {
         failures.clear();
         failedAt.clear();
         bestSpare = null;
+        paces.clear();
         closeReady();
     }
 
@@ -767,7 +771,7 @@ final class TelegramBridge {
             timer.schedule(() -> workers.execute(() -> {
                 TelegramLink link = null;
                 try {
-                    link = open(route, target);
+                    if (!isBusy(route)) link = open(route, target);
                 } catch (IOException | RuntimeException e) {
                     // Обойдёмся: о сбоях пути сообщат настоящие соединения.
                 }
@@ -869,7 +873,7 @@ final class TelegramBridge {
         for (int i = 0; i < count; i++) {
             attempts.add(Packets.intToBytes(EngineConfig.ipToInt(doors[i * 2 % doors.length])));
         }
-        Semaphore gate = dialing.computeIfAbsent(doors[0], ip -> new Semaphore(PARALLEL_DIALS));
+        Semaphore gate = dialing.computeIfAbsent(doors[0], ip -> new Semaphore(PARALLEL_DIALS, true));
         try {
             gate.acquire();
         } catch (InterruptedException e) {
@@ -877,10 +881,17 @@ final class TelegramBridge {
             throw new IOException(e);
         }
         try {
-            return watched(Dialer.connect(attempts, 443, REDIAL_MS, CONNECT_TIMEOUT_MS));
+            return watched(Dialer.connect(attempts, 443, WEB_GAP_MS, CONNECT_TIMEOUT_MS,
+                    ip -> paces.computeIfAbsent(Packets.readInt(ip, 0), i -> new Dialer.Pace())));
         } finally {
             gate.release();
         }
+    }
+
+    /** Ждут ли подключения другие соединения: тогда открывать что-то про запас не время. */
+    private boolean isBusy(Route route) {
+        Semaphore gate = route.isWeb() ? dialing.get(ENTRANCES[route.number - 1][0]) : null;
+        return gate != null && gate.availablePermits() < PARALLEL_DIALS;
     }
 
     /** Имя того входа, который ответил: чужое имя он не примет. */

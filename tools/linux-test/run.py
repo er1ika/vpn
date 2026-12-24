@@ -117,6 +117,8 @@ class Engine:
         sh("ip -n lv-app link set lv0 mtu 9000 up")
         sh("ip -n lv-app addr add 10.111.222.1/30 dev lv0")
         sh("ip -n lv-app route add default dev lv0")
+        sh("ip -n lv-app addr add fd6c:7670:6e::1/126 dev lv0 nodad", check=False)
+        sh("ip -n lv-app route add 2000::/3 dev lv0", check=False)
 
     def stats(self):
         self.command("s")
@@ -446,6 +448,34 @@ def telegram_frozen():
     telegram("149.154.167.51", "kws2.web.telegram.org", *[(1 << 20, 0)] * 2, within=3)
 
 
+def telegram_start(limit):
+    """Telegram только что запущен: открывает всё сразу и, как настоящий, ждёт ответа 12 секунд."""
+    begun = time.time()
+    done, tries = [], []
+
+    def one(ip, wanted):
+        for _ in range(5):
+            tries.append(ip)
+            try:
+                with mtproto.Client(ip, 12) as c:
+                    expect(c.ask((0, 0)), wanted)
+                done.append(time.time() - begun)
+                return
+            except (OSError, EOFError):
+                time.sleep(1)
+
+    threads = [threading.Thread(target=one, args=(ip, name + ".web.telegram.org"))
+               for ip, name in (("149.154.167.51", "kws2"), ("149.154.165.120", "kws4-1"),
+                                ("149.154.167.91", "kws4")) * 4]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if len(done) < len(threads) or max(done) > limit:
+        raise AssertionError(f"ответили {len(done)} из {len(threads)}: {[round(t, 1) for t in done]}")
+    return f"первый ответ {min(done):.1f} с, все {max(done):.1f} с, попыток {len(tries)}"
+
+
 def telegram_lossy():
     """Живой вход теряет каждое третье соединение, а Telegram открывает их пачками."""
     slowest = 0
@@ -534,6 +564,30 @@ def storm(certs):
     return f"соединений: {len(addresses)}, из них с DNS: {dns_connections}"
 
 
+def telegram_secret():
+    """Адрес с секретом: заголовок не прочитать, а адрес закрыт. Нужен быстрый отказ."""
+    started = time.time()
+    with socket.create_connection(("149.154.175.52", 443), 12) as s:
+        s.sendall(os.urandom(105))
+        try:
+            expect(s.recv(1), b"")
+        except ConnectionResetError:
+            pass
+    if time.time() - started > 5:
+        raise AssertionError(f"отказ через {time.time() - started:.1f} с")
+
+
+def ipv6_refused():
+    """Остальным приложениям IPv6 сразу отказывает, и они переходят на IPv4."""
+    started = time.time()
+    try:
+        socket.create_connection(("2606:4700::6810:1", 443), 5).close()
+    except ConnectionRefusedError:
+        if time.time() - started < 0.5:
+            return
+    raise AssertionError("отказа нет")
+
+
 def telegram_checks(certs):
     check("датацентр закрыт: идём через веб-вход",
           lambda: telegram("149.154.167.51", "kws2.web.telegram.org"))
@@ -541,6 +595,12 @@ def telegram_checks(certs):
     check("веб-вход режут по имени: способ подобран",
           lambda: telegram("149.154.175.50", "kws1.web.telegram.org"))
     check("повторно", lambda: telegram("149.154.175.50", "kws1.web.telegram.org", within=1))
+    check("по IPv6", lambda: telegram("2001:67c:4e8:f002::a", "kws2.web.telegram.org", within=2))
+    check("по IPv6, для файлов", lambda: telegram("2001:67c:4e8:f004::b", "kws4-1.web.telegram.org"))
+    check("загрузка 8 МБ по IPv6", lambda: telegram(
+        "2001:67c:4e8:f002::a", "kws2.web.telegram.org", *[(1 << 20, 0)] * 8))
+    check("остальные по IPv6 получают отказ", ipv6_refused)
+    check("адрес с секретом закрыт", telegram_secret)
     check("веб-вход закрыт: идём напрямую", lambda: telegram("149.154.171.5", "direct"))
     check("повторно", lambda: telegram("149.154.171.5", "direct", within=1))
     check("веб-вход молчит: идём напрямую", lambda: telegram("149.154.175.100", "direct"))
@@ -604,6 +664,12 @@ def main():
                       lambda: telegram(ip, f"spare {number}", within=8))
             check("сайт Telegram", lambda: expect(curl("t.me", certs), "hello t.me"))
             check("все соединения закрыты", lambda: no_leaks(engine))
+        dpi.kill()
+        dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "strict")
+        print("Вход Telegram пропускает только три соединения в секунду")
+        for i in range(3):
+            with Engine(args, certs, "AUTO"):
+                check("запуск Telegram", lambda: telegram_start(12))
         dpi.kill()
         spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "closed")
         print("Telegram закрыт полностью")

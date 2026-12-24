@@ -65,6 +65,13 @@ final class Packets {
         return fold(sum(packet, IP_HEADER, segment, acc));
     }
 
+    /** То же для TCP в пакете IPv6: адреса занимают {@code addresses} байтов перед сегментом. */
+    static int transportChecksum(byte[] packet, int header, int addresses) {
+        int segment = packet.length - header;
+        long acc = sum(packet, header - addresses, addresses, 0) + PROTO_TCP + segment;
+        return fold(sum(packet, header, segment, acc));
+    }
+
     private static void ipHeader(byte[] p, int protocol, int src, int dst) {
         p[0] = 0x45;
         writeShort(p, 2, p.length);
