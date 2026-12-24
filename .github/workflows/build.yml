@@ -76,6 +76,13 @@ jobs:
           - {api: 30, profile: pixel_6, copy: c}
           - {api: 30, profile: pixel_6, copy: d}
           - {api: 30, profile: pixel_6, copy: e}
+          - {api: 30, profile: pixel_6, copy: f}
+          - {api: 30, profile: pixel_6, copy: g}
+          - {api: 30, profile: pixel_6, copy: h}
+          - {api: 30, profile: pixel_6, copy: i}
+          - {api: 30, profile: pixel_6, copy: j}
+          - {api: 30, profile: pixel_6, copy: k}
+          - {api: 30, profile: pixel_6, copy: l}
           - {api: 34, profile: pixel_6}
     steps:
       - uses: actions/checkout@v5
