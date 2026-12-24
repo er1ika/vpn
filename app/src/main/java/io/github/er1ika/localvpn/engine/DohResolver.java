@@ -17,8 +17,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * DNS поверх HTTPS (RFC 8484). Адреса заданы числами, поэтому для подключения обычный DNS не нужен,
- * а подлинность сервера подтверждает сертификат, выданный на IP-адрес.
+ * DNS поверх HTTPS (RFC 8484). Адреса обычно заданы числами, поэтому для подключения обычный DNS не
+ * нужен, а подлинность сервера подтверждает сертификат, выданный на IP-адрес.
  */
 public final class DohResolver implements DnsResolver {
     private static final int TIMEOUT_MS = 4000;
@@ -30,6 +30,7 @@ public final class DohResolver implements DnsResolver {
     private static final long HEDGE_MS = 500;
     private static final long DEADLINE_MS = 9_000;
 
+    private final long deadlineMs;
     private final String[] urls;
     /** С какого адреса начинать: последний, который ответил. */
     private volatile int preferred;
@@ -40,6 +41,11 @@ public final class DohResolver implements DnsResolver {
     });
 
     public DohResolver(String... urls) {
+        this(DEADLINE_MS, urls);
+    }
+
+    DohResolver(long deadlineMs, String... urls) {
+        this.deadlineMs = deadlineMs;
         this.urls = urls;
     }
 
@@ -50,7 +56,7 @@ public final class DohResolver implements DnsResolver {
         int start = preferred;
         Map<Future<byte[]>, Integer> requests = new HashMap<>();
         CompletionService<byte[]> answers = new ExecutorCompletionService<>(workers);
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DEADLINE_MS);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
         int asked = 0;
         int failed = 0;
         Throwable last = null;

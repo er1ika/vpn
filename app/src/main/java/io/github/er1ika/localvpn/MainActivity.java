@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
         bindSwitch(R.id.quic_row, R.id.quic_switch, settings.blockQuic(), settings::setBlockQuic);
         bindSwitch(R.id.telegram_row, R.id.telegram_switch, settings.telegramSpare(),
                 settings::setTelegramSpare);
+        bindSwitch(R.id.relays_row, R.id.relays_switch, settings.relays(), settings::setRelays);
     }
 
     private void bindSwitch(int row, int id, boolean value, Consumer<Boolean> save) {

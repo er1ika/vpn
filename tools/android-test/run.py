@@ -91,7 +91,8 @@ def check_https():
 
 
 DATACENTERS = ("149.154.175.50", "149.154.167.51", "149.154.175.100", "149.154.167.91", "149.154.171.5")
-ENTRANCES = ("149.154.174.100", "149.154.167.220", "149.154.167.99", "149.154.170.100")
+ENTRANCES = ("149.154.174.100", "149.154.174.200", "149.154.175.209", "149.154.167.220",
+             "149.154.167.99", "149.154.170.100", "149.154.170.200", "149.154.170.96")
 
 
 def telegram_answers():
@@ -117,7 +118,7 @@ def watched_connections():
 
 
 def check_spare():
-    """Запасной путь включают на ходу, когда закрыт и веб-вход. Остальное обязано работать."""
+    """Веб-вход закрылся на ходу: запасной путь включается сам. Остальное обязано работать."""
     # Поддельный пакет в этой сети доходит до сервера и ломает HTTPS сам по себе.
     tap("Маскировка имён сайтов")
     wait_for("список способов", lambda: "Срочный байт" in screen())  # открыт на выбранном
@@ -125,8 +126,6 @@ def check_spare():
     time.sleep(2)
     check_https()
     block(ENTRANCES)
-    tap("Запасной путь для Telegram")
-    time.sleep(3)
     check_https()
     answers = telegram_answers()
     print(f"::notice title=Запасной путь Telegram::{last['telegram']}".replace("\n", "%0A"))
@@ -267,7 +266,7 @@ def main():
     tap("Проверить YouTube, Telegram, Instagram, Discord")
     wait_for("сайты проверены", lambda: "Проверяем" not in checked(), 200)
     screenshot("3-check")
-    if last["check"].count("Открывается") != 4:
+    if last["check"].count("Открывается") != 5:
         raise AssertionError("проверка сайтов")
     shell("input keyevent BACK")
     time.sleep(1)

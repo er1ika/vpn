@@ -10,8 +10,8 @@ android {
         applicationId 'io.github.er1ika.localvpn'
         minSdk 26 // Os.setsockoptInt, без которого нельзя менять TTL
         targetSdk 34
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
     }
 
     buildTypes {

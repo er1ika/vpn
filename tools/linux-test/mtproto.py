@@ -130,6 +130,19 @@ def frame(first, data):
 
 def serve_websocket(handler):
     headers, name = handler.headers, handler.headers["Host"]
+    if name.endswith(".co.uk"):  # чужие домены часто заняты и соглашаются не с первого раза
+        handler.asked = getattr(handler, "asked", 0) + 1
+        if handler.asked < 4:
+            handler.send_response(503)
+            page = b"busy"
+            if handler.asked == 2:
+                handler.send_header("Transfer-Encoding", "chunked")
+                page = b"4\r\nbusy\r\n0\r\n\r\n"
+            else:
+                handler.send_header("Content-Length", str(len(page)))
+            handler.end_headers()
+            handler.wfile.write(page)
+            return
     handler.close_connection = True
     if headers["Upgrade"] != "websocket" or headers["Sec-WebSocket-Protocol"] != "binary":
         handler.send_error(400)

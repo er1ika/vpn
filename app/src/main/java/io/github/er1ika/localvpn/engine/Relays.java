@@ -1,0 +1,100 @@
+package io.github.er1ika.localvpn.engine;
+
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * Адреса посредников для сайтов, которые сами не пускают Россию: ChatGPT, Gemini, Spotify и других.
+ * Маскировка тут бессильна: сайт видит страну по адресу. То же делают строки в файле hosts, но адреса
+ * посредников меняются, поэтому спрашиваем их у общедоступного DNS https://geohide.ru.
+ *
+ * <p>Посредник передаёт соединение сайту, не расшифровывая: сертификат по-прежнему проверяет приложение.
+ * Но он видит имя сайта и IP-адрес телефона. Поэтому спрашиваем только об именах из этого списка; о
+ * банках, магазинах и обо всём, что открывается и так, посредник ничего не узнаёт.
+ */
+public final class Relays implements DnsResolver {
+    /** Вместе с поддоменами. Отобраны из https://github.com/Internet-Helper/GeoHideDNS. */
+    private static final Set<String> DOMAINS = new HashSet<>(Arrays.asList((
+            // Нейросети
+            "openai.com chatgpt.com oaistatic.com oaiusercontent.com claude.ai claude.com anthropic.com "
+            + "claudeusercontent.com grok.com x.ai grok.x.com meta.ai pi.ai manus.im files.manuscdn.com "
+            + "genspark.ai openrouter.ai opencode.ai hume.ai cerebras.ai api.groq.com console.groq.com "
+            + "elevenlabs.io elevenmusic.io elevenreader.io deepl.com deepl.app linguee.com reve.art "
+            + "reve.com remove.bg monica.im yupp.ai arkoselabs.com "
+            // Google
+            + "gemini.google.com gemini.google aistudio.google.com ai.google.dev makersuite.google.com "
+            + "generativelanguage.googleapis.com alkalimakersuite-pa.clients6.google.com "
+            + "alkalicore-pa.clients6.google.com webchannel-alkalimakersuite-pa.clients6.google.com "
+            + "geminiweb-pa.clients6.google.com geminiweb-pa.clients.google.com bard.google.com "
+            + "aisandbox-pa.googleapis.com robinfrontend-pa.googleapis.com "
+            + "assistant-s3-pa.googleapis.com proactivebackend-pa.googleapis.com "
+            + "notebooklm.google.com notebooklm.google notebook.google.com notebook.google "
+            + "notebook-pa.googleapis.com notebooklm-pa.googleapis.com labstailwind.pa.googleapis.com "
+            + "labs.google labs.google.com flow.google flow.google.com jules.google jules.google.com "
+            + "opal.google opal.google.com stitch.withgoogle.com aitestkitchen.withgoogle.com "
+            + "antigravity.google antigravity.googleapis.com antigravity-pa.googleapis.com "
+            + "daily-cloudcode-pa.googleapis.com generativeai.google deepmind.google deepmind.com "
+            // Microsoft и игры
+            + "copilot.microsoft.com sydney.bing.com edgeservices.bing.com designer.microsoft.com "
+            + "gssv-play-prod.xboxlive.com xboxdesignlab.xbox.com "
+            // Музыка и видео
+            + "spotify.com spotify.dev scdn.co deezer.com last.fm ws.audioscrobbler.com gql.twitch.tv "
+            + "usher.ttvnw.net crunchyroll.com api.imgur.com "
+            // Работа
+            + "notion.so notion.com canva.com canva.dev canva-apps.com miro.com linear.app clickup.com "
+            + "slack.com slack-edge.com slack-imgs.com slack-files.com slack-core.com slackb.com "
+            + "atlassian.com framer.com whimsical.com make.com zapier.com n8n.cloud behance.net "
+            + "capcut.com scribd.com scribdassets.com tableau.com "
+            // Разработка
+            + "jetbrains.com jetbrains.space myjetbrains.com api.jetbrains.ai cursor.com cursor-cdn.com "
+            + "cursor.sh cursorapi.com windsurf.com codeium.com api.trae.ai mongodb.com oracle.com "
+            + "developer.nvidia.com build.nvidia.com ngc.nvidia.com intel.com amd.com dell.com "
+            + "autodesk.com autodesk.net sketchup.com download.teamviewer.com dl.teamviewer.com "
+            // Разное
+            + "web.archive.org strava.com chess.com formula1.com weather.com wunderground.com "
+            + "malwarebytes.com ecosia.org qwant.com tuta.com pcmag.com").split(" ")));
+
+    private static final long PAUSE_MS = 60_000;
+    private static final long DEADLINE_MS = 4_000;
+
+    private final DnsResolver resolver;
+    /** До этого времени DNS посредников не спрашиваем: он не отвечал. */
+    private volatile long downUntil;
+
+    public Relays() {
+        this(new DohResolver(DEADLINE_MS, "https://eu.geohide.ru/dns-query",
+                "https://geohide.ru/dns-query", "https://us.geohide.ru/dns-query"));
+    }
+
+    Relays(DnsResolver resolver) {
+        this.resolver = resolver;
+    }
+
+    static boolean covers(String host) {
+        for (String name = host; ; ) {
+            if (DOMAINS.contains(name)) return true;
+            int dot = name.indexOf('.');
+            if (dot < 0) return false;
+            name = name.substring(dot + 1);
+        }
+    }
+
+    @Override
+    public byte[] resolve(byte[] query) throws IOException {
+        if (VpnEngine.now() < downUntil) throw new IOException("DNS посредников не отвечает");
+        try {
+            return resolver.resolve(query);
+        } catch (IOException e) {
+            downUntil = VpnEngine.now() + PAUSE_MS;
+            throw e;
+        }
+    }
+
+    @Override
+    public void reset() {
+        downUntil = 0;
+        resolver.reset();
+    }
+}

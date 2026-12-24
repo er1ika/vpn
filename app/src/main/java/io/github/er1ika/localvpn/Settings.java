@@ -58,6 +58,7 @@ final class Settings {
     private static final String MODE = "mode";
     private static final String BLOCK_QUIC = "block_quic";
     private static final String TELEGRAM_SPARE = "telegram_spare";
+    private static final String RELAYS = "relays";
     private static final String EXCLUDED_APPS = "excluded_apps";
     private static final String ENABLED = "enabled";
     private static final String BATTERY_ASKED = "battery_asked";
@@ -92,13 +93,22 @@ final class Settings {
         prefs.edit().putBoolean(BLOCK_QUIC, value).apply();
     }
 
-    /** Выключено, пока пользователь не согласится: соединение увидят посторонние серверы. */
+    /** Без посторонних серверов в России обычно открываются только два датацентра из пяти. */
     boolean telegramSpare() {
-        return prefs.getBoolean(TELEGRAM_SPARE, false);
+        return prefs.getBoolean(TELEGRAM_SPARE, true);
     }
 
     void setTelegramSpare(boolean value) {
         prefs.edit().putBoolean(TELEGRAM_SPARE, value).apply();
+    }
+
+    /** Открывать ли через посредников сайты, которые сами закрыты для России. */
+    boolean relays() {
+        return prefs.getBoolean(RELAYS, true);
+    }
+
+    void setRelays(boolean value) {
+        prefs.edit().putBoolean(RELAYS, value).apply();
     }
 
     /** Был ли VPN включён: после перезагрузки телефона его нужно вернуть. */

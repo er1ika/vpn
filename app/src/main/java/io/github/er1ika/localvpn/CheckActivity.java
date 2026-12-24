@@ -34,7 +34,9 @@ public final class CheckActivity extends Activity {
         TELEGRAM("Telegram"),
         INSTAGRAM("Instagram", "www.instagram.com/", "i.instagram.com/",
                 "static.cdninstagram.com/"),
-        DISCORD("Discord", "discord.com/", "cdn.discordapp.com/");
+        DISCORD("Discord", "discord.com/", "cdn.discordapp.com/"),
+        /** Один за всех, кто сам не пускает Россию. */
+        CHATGPT("ChatGPT", "chatgpt.com" + SiteProbe.TRACE);
 
         final String title;
         final String[] pages;
@@ -82,7 +84,7 @@ public final class CheckActivity extends Activity {
         button.setEnabled(false);
         store.load(); // заодно определяет текущую сеть
         ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
-        DnsResolver resolver = LocalVpnService.resolver(settings.dns(), connectivity,
+        DnsResolver resolver = LocalVpnService.resolver(settings, connectivity,
                 connectivity::getActiveNetwork);
         SocketControl control = new AndroidSocket(this);
         for (Service service : Service.values()) {
@@ -110,7 +112,8 @@ public final class CheckActivity extends Activity {
                 finished(service, method, result);
                 return;
             }
-            if (result == Result.NO_DNS || result == Result.NO_CONNECTION) {
+            if (result == Result.NO_DNS || result == Result.NO_CONNECTION
+                    || result == Result.REFUSED) {
                 finished(service, null, result); // от способа это не зависит
                 return;
             }
@@ -206,6 +209,7 @@ public final class CheckActivity extends Activity {
             case NO_DNS: return R.string.check_no_dns;
             case NO_CONNECTION: return R.string.check_no_connection;
             case FROZEN: return R.string.check_frozen;
+            case REFUSED: return R.string.check_refused;
             default: return R.string.check_no_answer;
         }
     }

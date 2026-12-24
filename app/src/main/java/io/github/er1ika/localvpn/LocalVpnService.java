@@ -23,6 +23,7 @@ import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
 import io.github.er1ika.localvpn.engine.FallbackResolver;
 import io.github.er1ika.localvpn.engine.PlainDnsResolver;
+import io.github.er1ika.localvpn.engine.Relays;
 import io.github.er1ika.localvpn.engine.Route;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.io.IOException;
@@ -164,7 +165,7 @@ public final class LocalVpnService extends VpnService {
         VpnEngine next = new VpnEngine(tun,
                 new EngineConfig(settings.mode().desync, settings.blockQuic(),
                         settings.telegramSpare()),
-                resolver(settings.dns(), connectivity, () -> network), new AndroidSocket(this),
+                resolver(settings, connectivity, () -> network), new AndroidSocket(this),
                 new MethodStore(this), this::onTunnelLost);
         // Новый туннель уже заменил старый, поэтому при смене настроек трафик не идёт мимо VPN.
         VpnEngine previous = engine;
@@ -183,17 +184,19 @@ public final class LocalVpnService extends VpnService {
         }
     }
 
-    static DnsResolver resolver(Settings.Dns dns, ConnectivityManager connectivity,
+    static DnsResolver resolver(Settings settings, ConnectivityManager connectivity,
             Supplier<Network> network) {
+        Settings.Dns dns = settings.dns();
+        Relays relays = settings.relays() ? new Relays() : null;
         DnsResolver system = new PlainDnsResolver(() -> {
             LinkProperties link = connectivity.getLinkProperties(network.get());
             return link == null ? Collections.emptyList() : link.getDnsServers();
         });
-        if (dns == Settings.Dns.SYSTEM) return new AddressFinder(system);
+        if (dns == Settings.Dns.SYSTEM) return new AddressFinder(system, relays);
         DnsResolver encrypted = new DohResolver(dns.urls);
         // Если сервер выбран вручную, провайдеру вопросы не отдаём.
         return new AddressFinder(dns == Settings.Dns.AUTO
-                ? new FallbackResolver(encrypted, system) : encrypted);
+                ? new FallbackResolver(encrypted, system) : encrypted, relays);
     }
 
     private void onTunnelLost(Throwable cause) {

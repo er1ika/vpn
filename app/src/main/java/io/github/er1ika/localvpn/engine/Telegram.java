@@ -48,7 +48,7 @@ final class Telegram {
         {"-3", "149.154.175.102"},
         {"4", "149.154.167.91", "149.154.167.92"},
         {"-4", "149.154.164.250", "149.154.166.120", "149.154.166.121", "149.154.167.118",
-            "149.154.165.111", "149.154.165.136"},
+            "149.154.165.111", "149.154.165.120", "149.154.165.136"},
         {"5", "149.154.171.5", "91.108.56.100", "91.108.56.101", "91.108.56.116", "91.108.56.126"},
         {"-5", "91.108.56.102", "91.108.56.128", "91.108.56.147", "91.108.56.151"},
         {"203", "91.105.192.100"},
@@ -63,6 +63,8 @@ final class Telegram {
         {EngineConfig.ipToInt("149.154.167.40"), -1 << 3, 2},
         {EngineConfig.ipToInt("149.154.167.48"), -1 << 3, 2},
         {EngineConfig.ipToInt("149.154.167.88"), -1 << 3, 4},
+        {EngineConfig.ipToInt("149.154.165.96"), -1 << 5, -4},
+        {EngineConfig.ipToInt("149.154.165.128"), -1 << 4, -4},
     };
     private static final Map<Integer, Integer> BY_ADDRESS = new HashMap<>();
     private static final Map<Integer, Integer> MAIN_ADDRESS = new HashMap<>();
@@ -82,6 +84,11 @@ final class Telegram {
         }
     }
 
+    /** Этот адрес сайтов Telegram выдаёт DNS… */
+    private static final int WEBSITE = EngineConfig.ipToInt("149.154.167.99");
+    /** …а этот в России обычно открыт. */
+    static final int SPARE_WEBSITE = EngineConfig.ipToInt("149.154.167.220");
+
     private Telegram() {}
 
     static boolean covers(int ip) {
@@ -97,6 +104,28 @@ final class Telegram {
             if ((ip & AREAS[i][1]) == AREAS[i][0]) return AREAS[i][2];
         }
         return 0;
+    }
+
+    /**
+     * То же, но для незнакомого адреса номер берётся из начала потока. Старые версии приложения его там
+     * не указывают, а случайные байты редко похожи на номер.
+     */
+    static int datacenter(int ip, byte[] header) {
+        int known = datacenter(ip);
+        if (known != 0) return known;
+        byte[] open = decryptor(header, false).update(header, 0, HEADER);
+        int number = (short) (open[DATACENTER] & 0xff | open[DATACENTER + 1] << 8);
+        int positive = Math.abs(number);
+        return (positive >= 1 && positive <= 5) || positive == MEDIA_DATACENTER ? number : 0;
+    }
+
+    /**
+     * Куда подключаться за сайтом Telegram. На обоих адресах он один и тот же, а закрывают их по
+     * отдельности, поэтому каждая следующая попытка идёт на другой.
+     */
+    static int website(int ip, int attempt) {
+        if (ip != WEBSITE && ip != SPARE_WEBSITE) return ip;
+        return attempt % 2 == 0 ? SPARE_WEBSITE : WEBSITE;
     }
 
     static int mainAddress(int datacenter) {

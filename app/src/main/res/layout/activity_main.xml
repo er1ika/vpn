@@ -145,6 +145,34 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/relays_row"
+                style="@style/Row"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="16dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/RowTitle"
+                        android:text="@string/relays_title" />
+
+                    <TextView
+                        style="@style/RowSummary"
+                        android:text="@string/relays_summary" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/relays_switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/relays_title" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/background_row"
                 style="@style/Row">
 

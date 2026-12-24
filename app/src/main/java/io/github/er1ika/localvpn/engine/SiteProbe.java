@@ -27,8 +27,14 @@ public final class SiteProbe {
         /** Нет правильного ответа на ClientHello. */
         NO_ANSWER,
         /** Ответ есть, но загрузка оборвалась. */
-        FROZEN
+        FROZEN,
+        /** Открывается, но сайт видит российский адрес и не пускает. */
+        REFUSED
     }
+
+    /** Страница Cloudflare, на которой видно, из какой страны пришёл запрос. */
+    public static final String TRACE = "/cdn-cgi/trace";
+    private static final String FROM_RUSSIA = "loc=RU";
 
     private static final long CONNECT_TIMEOUT_MS = 5_000;
     private static final long ANSWER_TIMEOUT_MS = 4_000;
@@ -84,11 +90,16 @@ public final class SiteProbe {
                     + "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII),
                     ANSWER_TIMEOUT_MS);
             int received = 0;
+            StringBuilder text = new StringBuilder();
             while (received < ENOUGH_BYTES) {
                 int n = tls.read(received == 0 ? ANSWER_TIMEOUT_MS : CUT_TIMEOUT_MS);
                 if (n == 0) return Result.FROZEN;
-                if (n < 0) return received == 0 ? Result.FROZEN : Result.OK;
+                if (n < 0) {
+                    return received == 0 ? Result.FROZEN
+                            : text.indexOf(FROM_RUSSIA) >= 0 ? Result.REFUSED : Result.OK;
+                }
                 received += n;
+                if (path.equals(TRACE)) text.append(StandardCharsets.US_ASCII.decode(tls.plain));
             }
             return Result.OK;
         } catch (IOException e) {

@@ -2,6 +2,7 @@ import io.github.er1ika.localvpn.engine.AddressFinder;
 import io.github.er1ika.localvpn.engine.Desync;
 import io.github.er1ika.localvpn.engine.DohResolver;
 import io.github.er1ika.localvpn.engine.EngineConfig;
+import io.github.er1ika.localvpn.engine.Relays;
 import io.github.er1ika.localvpn.engine.SiteProbe;
 import io.github.er1ika.localvpn.engine.SocketControl;
 import io.github.er1ika.localvpn.engine.StrategyStore;
@@ -187,6 +188,16 @@ public final class EngineHarness {
         System.out.println("END");
     }
 
+    /** Отвечают ли посредники для сайтов, закрытых для России. */
+    private static void relays() {
+        Relays relays = new Relays();
+        for (String host : new String[] {"chatgpt.com", "claude.ai", "gemini.google.com",
+            "open.spotify.com", "www.notion.so"}) {
+            System.out.println("Посредник для " + host + ": "
+                    + SiteProbe.check(host, "/", Desync.NONE, relays, null));
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         if (args[0].equals("probe")) {
             probe(args[1].split(","), args[2]);
@@ -198,6 +209,7 @@ public final class EngineHarness {
                     new MemoryStore())) {
                 System.out.println(line);
             }
+            relays();
             System.exit(0);
         }
         Desync desync = args[1].equals("AUTO") ? null : Desync.valueOf(args[1]);
@@ -205,7 +217,7 @@ public final class EngineHarness {
                 Boolean.getBoolean("telegramSpare"));
         String[] dns = java.util.Arrays.copyOfRange(args, 3, args.length);
         VpnEngine engine = new VpnEngine(new LinuxTun(args[0]), config,
-                new AddressFinder(new DohResolver(dns), new DohResolver(dns)),
+                new AddressFinder(new DohResolver(dns), new DohResolver(dns), null),
                 new LinuxSocket(), new MemoryStore(), cause -> {
                     System.out.println("LOST " + cause);
                     if (cause != null) cause.printStackTrace(System.out);

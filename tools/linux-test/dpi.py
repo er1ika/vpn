@@ -13,7 +13,8 @@ Telegram    — адреса датацентров закрыты, кроме �
               соединения с telegram.org режутся, как у record.test.
 
 С аргументом «frozen» вместо этого все веб-входы замораживаются после 16 КБ, если видно имя
-telegram.org. По сигналу SIGUSR1 все открытые соединения с Telegram молча умирают, как после смены
+telegram.org. С аргументом «lossy» жив единственный вход, и тот пропускает не все соединения, как это
+описывают в России. По сигналу SIGUSR1 все открытые соединения с Telegram молча умирают, как после смены
 адреса у оператора.
 
 До серверов ещё несколько маршрутизаторов, поэтому пакеты с небольшим TTL видит только DPI.
@@ -23,6 +24,7 @@ import signal
 import socket
 import struct
 import sys
+import time
 
 MODES = {11: "basic", 12: "record", 13: "strong", 14: "dead", 15: "smart", 16: "freeze", 17: "tls",
          18: "record", 19: "tls"}
@@ -30,12 +32,20 @@ TELEGRAM = {
     "149.154.167.51": "dead", "149.154.165.111": "dead", "149.154.175.50": "dead",
     "91.105.192.100": "dead", "149.154.167.220": "dead", "149.154.170.100": "dead",
     "149.154.174.100": "record",
+    "149.154.174.200": "dead", "149.154.175.209": "dead", "149.154.170.200": "dead",
+    "149.154.170.96": "dead",
 }
 ALL_CLOSED = sys.argv[3:] == ["closed"]  # закрыты вообще все адреса Telegram и запасные домены
 if sys.argv[3:] == ["frozen"]:
     TELEGRAM = {ip: "freeze" if ip.endswith((".220", ".99", ".100")) else "dead" for ip in (
         *TELEGRAM, "149.154.167.99", "149.154.171.5", "149.154.175.100")}
     TELEGRAM["149.154.175.100"] = "dead"  # это датацентр, а не вход
+LOSSY = sys.argv[3:] == ["lossy"]
+if LOSSY:
+    TELEGRAM = {ip: "dead" for ip in (*TELEGRAM, "149.154.167.99", "149.154.171.5",
+                                      "149.154.175.100")}
+    TELEGRAM["149.154.167.220"] = "lossy"
+BURST = 7  # столько новых соединений в секунду проходит
 ALLOWED = b"www.google.com"
 HOPS_BEHIND = 10
 FREEZE_AFTER = 16_000
@@ -108,6 +118,23 @@ def answer(ip):
     return "pass"
 
 
+dialed, lost, recent = 0, set(), []
+
+
+def lossy(ip):
+    """Каждое третье новое соединение теряется целиком, а при спешке — все лишние."""
+    global dialed
+    key = bytes(ip[12:24])
+    if ip[33] & 0x12 == 2 and key not in flows:
+        now = time.monotonic()
+        recent[:] = [t for t in recent if now - t < 1] + [now]
+        flows[key] = None
+        dialed += 1
+        if dialed % 3 == 1 or len(recent) > BURST:
+            lost.add(key)
+    return "drop" if key in lost else "pass"
+
+
 def verdict(ip):
     """Возвращает 'pass', 'drop' или 'reset' для пакета от клиента."""
     mode = MODES.get(ip[19]) if ip[16] == 203 else TELEGRAM.get(socket.inet_ntoa(ip[16:20]))
@@ -121,6 +148,8 @@ def verdict(ip):
         return "pass"
     if mode == "dead":
         return "drop"
+    if mode == "lossy":
+        return lossy(ip)
     header = 20 + (ip[32] >> 4) * 4
     seq = struct.unpack(">I", ip[24:28])[0]
     payload = bytes(ip[header:])

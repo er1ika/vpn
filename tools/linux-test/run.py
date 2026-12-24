@@ -446,6 +446,33 @@ def telegram_frozen():
     telegram("149.154.167.51", "kws2.web.telegram.org", *[(1 << 20, 0)] * 2, within=3)
 
 
+def telegram_lossy():
+    """Живой вход теряет каждое третье соединение, а Telegram открывает их пачками."""
+    slowest = 0
+    for i in range(12):
+        started = time.time()
+        telegram(("149.154.167.51", "149.154.167.91", "149.154.165.120")[i % 3],
+                 ("kws2", "kws4", "kws4-1")[i % 3] + ".web.telegram.org", within=6)
+        slowest = max(slowest, time.time() - started)
+    errors = []
+
+    def one():
+        try:
+            telegram("149.154.167.51", "kws2.web.telegram.org", within=15)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=one) for _ in range(12)]
+    started = time.time()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise AssertionError(f"{len(errors)} из {len(threads)}: {errors[0]!r}")
+    return f"самое долгое {slowest:.1f} с, 12 сразу — {time.time() - started:.1f} с"
+
+
 def new_connections(seconds):
     """Считает соединения, которые телефон открывает в сеть, по адресам. Возвращает функцию."""
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
@@ -501,7 +528,8 @@ def storm(certs):
         t.join()
     addresses = connections()
     dns_connections = addresses.count("203.0.113.53")
-    if len(addresses) > 150 or dns_connections > 10:
+    # Подключаемся с перехлёстом, поэтому на одну попытку приходится до пяти маленьких пакетов.
+    if len(addresses) > 250 or dns_connections > 10:
         raise AssertionError(f"соединений: {len(addresses)}, из них с DNS: {dns_connections}")
     return f"соединений: {len(addresses)}, из них с DNS: {dns_connections}"
 
@@ -565,6 +593,17 @@ def main():
         print("Веб-вход Telegram обрывается после 16 КБ")
         with Engine(args, certs, "AUTO"):
             check("найден путь без обрывов", telegram_frozen)
+        dpi.kill()
+        dpi = spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "lossy")
+        print("Открыт один вход Telegram, и тот теряет соединения")
+        with Engine(args, certs, "AUTO", telegram_spare=True) as engine:
+            check("датацентры 2 и 4", telegram_lossy)
+            for ip, number in (("149.154.175.50", 1), ("149.154.175.100", 3), ("149.154.171.5", 5),
+                               ("91.105.192.100", 203)):
+                check(f"датацентр {number}: через запасной путь",
+                      lambda: telegram(ip, f"spare {number}", within=8))
+            check("сайт Telegram", lambda: expect(curl("t.me", certs), "hello t.me"))
+            check("все соединения закрыты", lambda: no_leaks(engine))
         dpi.kill()
         spawn("lv-dpi", sys.executable, str(HERE / "dpi.py"), "lv-b", "lv-c", "closed")
         print("Telegram закрыт полностью")

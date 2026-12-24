@@ -103,13 +103,15 @@ abstract class TelegramLink implements Closeable {
         private static final int CLOSE = 8;
         private static final int PING = 9;
         private static final int PONG = 10;
-        private static final int MAX_HEADERS = 16 * 1024;
+        private static final int MAX_ANSWER = 64 * 1024;
 
         private final Wire wire;
         /** Записать в заголовок потока; 0 — не нужно: датацентр виден из имени сервера. */
         private final int datacenter;
         private final byte[] header = new byte[Telegram.HEADER];
         private int headerSize;
+        /** Сервер отказал, но соединение осталось открытым. */
+        private boolean reusable;
         private PacketSplitter splitter;
         private final ByteArrayOutputStream queue = new ByteArrayOutputStream();
         private ByteBuffer sending = ByteBuffer.allocate(0);
@@ -129,8 +131,20 @@ abstract class TelegramLink implements Closeable {
             this.datacenter = datacenter;
         }
 
-        /** Просит сервер перейти на WebSocket. Возвращает код ответа HTTP; 101 — согласился. */
-        int upgrade(String host, long timeout) throws IOException {
+        /**
+         * Просит сервер перейти на WebSocket. Возвращает код ответа HTTP; 101 — согласился.
+         *
+         * @param tries сколько раз спросить: посредник, занятый в эту секунду, отвечает кодом 503, а
+         *     на повторный вопрос в том же соединении часто соглашается
+         */
+        int upgrade(String host, long timeout, int tries) throws IOException {
+            while (true) {
+                int code = upgrade(host, timeout);
+                if (code < 500 || !reusable || --tries <= 0) return code;
+            }
+        }
+
+        private int upgrade(String host, long timeout) throws IOException {
             byte[] random = new byte[16];
             ThreadLocalRandom.current().nextBytes(random);
             wire.request(("GET /apiws HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\n"
@@ -142,10 +156,9 @@ abstract class TelegramLink implements Closeable {
             StringBuilder answer = new StringBuilder();
             int end;
             while ((end = answer.indexOf("\r\n\r\n")) < 0) {
-                if (answer.length() > MAX_HEADERS || wire.read(timeout) <= 0) {
+                if (answer.length() > MAX_ANSWER || !more(answer, timeout)) {
                     throw new IOException("нет ответа на переход к WebSocket");
                 }
-                while (wire.plain.hasRemaining()) answer.append((char) (wire.plain.get() & 0xff));
             }
             String[] status = answer.substring(0, answer.indexOf("\r\n")).split(" ");
             int code;
@@ -156,8 +169,38 @@ abstract class TelegramLink implements Closeable {
             }
             if (code == 101) { // первые кадры могли прийти вместе с ответом
                 parse(ByteBuffer.wrap(answer.substring(end + 4).getBytes(StandardCharsets.ISO_8859_1)));
+            } else {
+                reusable = skipBody(answer, end + 4, timeout);
             }
             return code;
+        }
+
+        private boolean more(StringBuilder answer, long timeout) throws IOException {
+            if (wire.read(timeout) <= 0) return false;
+            while (wire.plain.hasRemaining()) answer.append((char) (wire.plain.get() & 0xff));
+            return true;
+        }
+
+        /** Дочитывает страницу с ошибкой; true — в этом соединении можно спросить ещё раз. */
+        private boolean skipBody(StringBuilder answer, int body, long timeout) throws IOException {
+            String headers = answer.substring(0, body).toLowerCase(java.util.Locale.ROOT);
+            if (headers.contains("\r\nconnection: close")) return false;
+            int length = headers.indexOf("\r\ncontent-length:");
+            boolean chunked = headers.contains("\r\ntransfer-encoding: chunked");
+            if (length < 0 && !chunked) return false;
+            int size = 0;
+            if (!chunked) {
+                int from = length + "\r\ncontent-length:".length();
+                try {
+                    size = Integer.parseInt(headers.substring(from, headers.indexOf("\r\n", from)).trim());
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+            }
+            while (chunked ? answer.indexOf("0\r\n\r\n", body - 2) < 0 : answer.length() < body + size) {
+                if (answer.length() > MAX_ANSWER || !more(answer, timeout)) return false;
+            }
+            return true;
         }
 
         @Override
