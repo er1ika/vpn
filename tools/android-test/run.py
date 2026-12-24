@@ -320,7 +320,12 @@ def main():
     crashes = adb("logcat", "-d", "-b", "crash")
     if PACKAGE in crashes:
         raise AssertionError("приложение падало: " + crashes[:6000])
-    hidden = [x for x in adb("logcat", "-d").splitlines() if "getFileDescriptor$" in x]
+    lines = adb("logcat", "-d").splitlines()
+    contained = [i for i, x in enumerate(lines) if "ошибка в потоке" in x or "ошибка в одном" in x]
+    if contained:  # приложение не упало, но причину нужно найти
+        text = "%0A".join(lines[contained[0]:contained[0] + 25]).replace("\r", "")
+        print(f"::warning title=Ошибка в отдельном потоке::{text}")
+    hidden = [x for x in lines if "getFileDescriptor$" in x]
     if hidden:
         print(f"::notice title=Скрытый API::{hidden[0]}")
 

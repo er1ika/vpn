@@ -61,7 +61,7 @@ jobs:
           if-no-files-found: error
 
   android:
-    name: Проверка на Android ${{ matrix.api }}${{ matrix.copy }}
+    name: Проверка на Android ${{ matrix.api }}
     needs: apk
     runs-on: ubuntu-24.04
     strategy:
@@ -72,17 +72,6 @@ jobs:
           - {api: 26, profile: Nexus One}
           - {api: 28, profile: Nexus One}
           - {api: 30, profile: pixel_6}
-          - {api: 30, profile: pixel_6, copy: b}
-          - {api: 30, profile: pixel_6, copy: c}
-          - {api: 30, profile: pixel_6, copy: d}
-          - {api: 30, profile: pixel_6, copy: e}
-          - {api: 30, profile: pixel_6, copy: f}
-          - {api: 30, profile: pixel_6, copy: g}
-          - {api: 30, profile: pixel_6, copy: h}
-          - {api: 30, profile: pixel_6, copy: i}
-          - {api: 30, profile: pixel_6, copy: j}
-          - {api: 30, profile: pixel_6, copy: k}
-          - {api: 30, profile: pixel_6, copy: l}
           - {api: 34, profile: pixel_6}
     steps:
       - uses: actions/checkout@v5
@@ -112,5 +101,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots-${{ matrix.api }}${{ matrix.copy }}
+          name: screenshots-${{ matrix.api }}
           path: screenshots
