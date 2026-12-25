@@ -38,6 +38,24 @@ final class Ipv6 {
         return last == 0xb || last == 0xd ? -number : number;
     }
 
+    /** Ответ «порт закрыт» (ICMPv6) на пакет UDP, чтобы приложение не ждало по IPv6 напрасно. */
+    static byte[] unreachable(byte[] p, int length) {
+        if (length < HEADER + Packets.UDP_HEADER || p[6] != Packets.PROTO_UDP) return null;
+        int quoted = Math.min(length, HEADER + 64);
+        byte[] r = new byte[HEADER + 8 + quoted];
+        r[0] = 0x60;
+        Packets.writeShort(r, 4, 8 + quoted);
+        r[6] = 58; // ICMPv6
+        r[7] = 64;
+        System.arraycopy(p, 24, r, 8, 16);
+        System.arraycopy(p, 8, r, 24, 16);
+        r[HEADER] = 1; // адрес или порт недоступен
+        r[HEADER + 1] = 4; // порт закрыт
+        System.arraycopy(p, 0, r, HEADER + 8, quoted);
+        Packets.writeShort(r, HEADER + 2, Packets.transportChecksum(r, HEADER, 32));
+        return r;
+    }
+
     /** Переписывает пакет на месте. Возвращает новую длину или 0, если пакет не для нас. */
     int toIpv4(byte[] p, int length) {
         if (length < HEADER + Packets.TCP_HEADER || p[6] != Packets.PROTO_TCP) return 0;
@@ -46,7 +64,7 @@ final class Ipv6 {
         int datacenter = datacenter(p, 24);
         int server = datacenter == 0 ? REFUSED : Telegram.mainAddress(datacenter);
         int port = Packets.readShort(p, HEADER);
-        if ((p[HEADER + 13] & Packets.SYN) != 0) {
+        if ((p[HEADER + 13] & Packets.SYN) != 0 || !servers.containsKey(port)) {
             client = Arrays.copyOfRange(p, 8, 24);
             servers.put(port, Arrays.copyOfRange(p, 24, 40));
         }

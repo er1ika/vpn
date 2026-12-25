@@ -129,10 +129,7 @@ public final class VpnEngine {
 
     /** Сохранённые способы изменились снаружи. */
     public void reloadStrategies() {
-        post(() -> {
-            strategies.reload();
-            addresses.clear();
-        });
+        post(strategies::loadSaved);
     }
 
     private void avoid(int ip) {
@@ -290,7 +287,14 @@ public final class VpnEngine {
     // ---- Разбор пакетов ----
 
     private void handlePacket(byte[] p, int length, long now) {
-        if (length >= Ipv6.HEADER && (p[0] & 0xf0) == 0x60) length = ipv6.toIpv4(p, length);
+        if (length >= Ipv6.HEADER && (p[0] & 0xf0) == 0x60) {
+            byte[] reject = Ipv6.unreachable(p, length);
+            if (reject != null) {
+                writeTun(reject);
+                return;
+            }
+            length = ipv6.toIpv4(p, length);
+        }
         if (length < Packets.IP_HEADER || p[0] >>> 4 != 4) return;
         int header = (p[0] & 0x0f) * 4;
         int total = Packets.readShort(p, 2);

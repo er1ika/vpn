@@ -62,6 +62,11 @@ public class Ipv6Test {
         p[0] = 0x60;
         p[6] = Packets.PROTO_UDP;
         assertEquals(0, new Ipv6().toIpv4(p, 100));
+        byte[] reject = Ipv6.unreachable(p, 100);
+        assertEquals(58, reject[6]);
+        assertEquals(1, reject[40]);
+        assertEquals(4, reject[41]);
+        assertEquals(0, Packets.transportChecksum(reject, 40, 32));
         p[6] = Packets.PROTO_TCP;
         assertEquals(0, new Ipv6().toIpv4(p, 45));
         Packets.writeShort(p, 4, 90);

@@ -65,10 +65,10 @@ final class Packets {
         return fold(sum(packet, IP_HEADER, segment, acc));
     }
 
-    /** То же для TCP в пакете IPv6: адреса занимают {@code addresses} байтов перед сегментом. */
+    /** То же для TCP и ICMPv6 в пакете IPv6: адреса занимают {@code addresses} байтов перед сегментом. */
     static int transportChecksum(byte[] packet, int header, int addresses) {
         int segment = packet.length - header;
-        long acc = sum(packet, header - addresses, addresses, 0) + PROTO_TCP + segment;
+        long acc = sum(packet, header - addresses, addresses, 0) + (packet[6] & 0xff) + segment;
         return fold(sum(packet, header, segment, acc));
     }
 

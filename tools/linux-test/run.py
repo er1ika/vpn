@@ -586,9 +586,19 @@ def ipv6_refused():
     try:
         socket.create_connection(("2606:4700::6810:1", 443), 5).close()
     except ConnectionRefusedError:
-        if time.time() - started < 0.5:
-            return
-    raise AssertionError("отказа нет")
+        pass
+    else:
+        raise AssertionError("отказа TCP нет")
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        s.connect(("2606:4700::6810:1", 443))
+        s.send(b"quic")
+        try:
+            s.recv(100)
+        except ConnectionRefusedError:
+            if time.time() - started < 0.5:
+                return
+    raise AssertionError("отказа UDP нет")
 
 
 def telegram_checks(certs):
