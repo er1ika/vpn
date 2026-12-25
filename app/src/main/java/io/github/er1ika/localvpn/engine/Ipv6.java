@@ -34,7 +34,8 @@ final class Ipv6 {
             return Telegram.MEDIA_DATACENTER;
         }
         if (number < 1 || number > 5) return 0;
-        return Packets.readShort(p, off + 14) == 0xb ? -number : number;
+        int last = Packets.readShort(p, off + 14);
+        return last == 0xb || last == 0xd ? -number : number;
     }
 
     /** Переписывает пакет на месте. Возвращает новую длину или 0, если пакет не для нас. */

@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
         settings.setServers(allowed);
         ((Switch) findViewById(R.id.telegram_switch)).setChecked(allowed);
         ((Switch) findViewById(R.id.relays_switch)).setChecked(allowed);
+        applySettings();
     }
 
     private void bindSwitch(int row, int id, boolean value, Consumer<Boolean> save) {

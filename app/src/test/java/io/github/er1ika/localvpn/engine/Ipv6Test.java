@@ -17,7 +17,9 @@ public class Ipv6Test {
     public void knowsTelegramDatacenters() throws Exception {
         assertEquals(1, Ipv6.datacenter(address("2001:b28:f23d:f001::a"), 0));
         assertEquals(2, Ipv6.datacenter(address("2001:67c:4e8:f002::a"), 0));
+        assertEquals(-2, Ipv6.datacenter(address("2001:67c:4e8:f002::d"), 0));
         assertEquals(-4, Ipv6.datacenter(address("2001:67c:4e8:f004::b"), 0));
+        assertEquals(-4, Ipv6.datacenter(address("2001:67c:4e8:f004::d"), 0));
         assertEquals(5, Ipv6.datacenter(address("2001:b28:f23f:f005::a"), 0));
         assertEquals(203, Ipv6.datacenter(address("2a0a:f280:203:a:5000::100"), 0));
         assertEquals(0, Ipv6.datacenter(address("2606:4700::6810:1"), 0));

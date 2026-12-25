@@ -25,10 +25,18 @@ public class TelegramTest {
         assertFalse(Telegram.covers(ip("149.154.176.1")));
         assertFalse(Telegram.covers(ip("8.8.8.8")));
         assertEquals(2, Telegram.datacenter(ip("149.154.167.51")));
+        assertEquals(2, Telegram.datacenter(ip("149.154.167.71")));
+        assertEquals(2, Telegram.datacenter(ip("95.161.64.10")));
         assertEquals(-4, Telegram.datacenter(ip("149.154.164.250")));
+        assertEquals(-4, Telegram.datacenter(ip("91.108.4.10")));
+        assertEquals(-2, Telegram.datacenter(ip("149.154.166.10")));
         assertEquals(5, Telegram.datacenter(ip("91.108.57.1")));
         assertEquals(1, Telegram.datacenter(ip("149.154.175.58")));
         assertEquals(0, Telegram.datacenter(ip("149.154.167.99"))); // сайт, а не датацентр
+        assertTrue(Telegram.isWebsite(ClientHello.fake("t.me", 517)));
+        assertTrue(Telegram.isWebsite(ClientHello.fake("web.telegram.org", 517)));
+        assertFalse(Telegram.isWebsite(ClientHello.fake("www.google.com", 517))); // секрет Fake-TLS
+        assertFalse(Telegram.isWebsite(new byte[105])); // секрет 0xdd
     }
 
     @Test

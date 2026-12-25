@@ -96,7 +96,7 @@ final class Settings {
 
     /** Без посторонних серверов в России обычно открываются только два датацентра из пяти. */
     boolean telegramSpare() {
-        return prefs.getBoolean(TELEGRAM_SPARE, false);
+        return !serversAsked() || prefs.getBoolean(TELEGRAM_SPARE, true);
     }
 
     void setTelegramSpare(boolean value) {
@@ -105,7 +105,7 @@ final class Settings {
 
     /** Открывать ли через посредников сайты, которые сами закрыты для России. */
     boolean relays() {
-        return prefs.getBoolean(RELAYS, false);
+        return !serversAsked() || prefs.getBoolean(RELAYS, true);
     }
 
     void setRelays(boolean value) {

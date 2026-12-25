@@ -565,16 +565,19 @@ def storm(certs):
 
 
 def telegram_secret():
-    """Адрес с секретом: заголовок не прочитать, а адрес закрыт. Нужен быстрый отказ."""
-    started = time.time()
-    with socket.create_connection(("149.154.175.52", 443), 12) as s:
-        s.sendall(os.urandom(105))
-        try:
-            expect(s.recv(1), b"")
-        except ConnectionResetError:
-            pass
-    if time.time() - started > 5:
-        raise AssertionError(f"отказ через {time.time() - started:.1f} с")
+    """Адрес с секретом: заголовок не прочитать, а адрес закрыт. Нужен мгновенный отказ."""
+    fake_tls = (b"\x16\x03\x01\x00\x3b\x01\x00\x00\x37\x03\x03" + b"\0" * 32
+                + b"\x00\x00\x02\x13\x01\x01\x00\x00\x0c\x00\x00\x00\x08\x00\x06\x00\x00\x03a.b")
+    for payload in (os.urandom(105), fake_tls):
+        started = time.time()
+        with socket.create_connection(("149.154.175.52", 443), 12) as s:
+            s.sendall(payload)
+            try:
+                expect(s.recv(1), b"")
+            except ConnectionResetError:
+                pass
+        if time.time() - started > 0.5:
+            raise AssertionError(f"отказ через {time.time() - started:.1f} с")
 
 
 def ipv6_refused():
