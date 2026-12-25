@@ -66,7 +66,7 @@ final class TelegramBridge {
     private static final long PAUSE_MS = 15_000;
     private static final long MAX_PAUSE_MS = 2 * 60_000;
     /** Сбои, случившиеся почти сразу друг за другом, — это один сбой: пропала связь. */
-    private static final long SAME_FAILURE_MS = 1_000;
+    private static final long SAME_FAILURE_MS = 2_000;
     /** Пауза после безуспешного поиска; с каждым разом вдвое больше. */
     private static final long RETRY_MS = 5_000;
     private static final long MAX_RETRY_MS = 30_000;
@@ -76,7 +76,7 @@ final class TelegramBridge {
     private static final long SPARE_GAP_MS = 400;
     /** Сколько раз просить занятый домен в одном соединении. */
     private static final int UPGRADE_TRIES = 8;
-    private static final int PARALLEL_SEARCHES = 3;
+    private static final int PARALLEL_SEARCHES = 4;
     /** Сколько соединений могут одновременно подключаться. На уже открытые не влияет. */
     private static final int PARALLEL_CONNECTS = 6;
     private static final int MAX_TUNNELS = 150;
@@ -94,8 +94,8 @@ final class TelegramBridge {
      * 180 байтов. В сети с большой задержкой хватит и того, что успеет прийти за отведённое время.
      */
     private static final int QUESTIONS = 130;
-    private static final long SERIES_MS = 15_000;
-    private static final long FROZEN_MS = 4_000;
+    private static final long SERIES_MS = 2_500;
+    private static final long FROZEN_MS = 1_500;
     /** Как часто смотреть, не ответил ли уже кто-нибудь. */
     private static final long LOOK_MS = 100;
     /** Умершее соединение обнаруживает ядро: столько ждёт подтверждения от сервера. */
@@ -105,7 +105,7 @@ final class TelegramBridge {
     private static final int WEAK_ATTEMPTS = 4;
 
     /** Сколько держать соединение, открытое про запас. */
-    private static final long READY_MS = 12_000;
+    private static final long READY_MS = 45_000;
     private static final long PREPARE_DELAY_MS = 500;
 
     /**
@@ -850,6 +850,9 @@ final class TelegramBridge {
             }
             link = new TelegramLink.Web(wire, selector, target.datacenter);
             status = link.upgrade(host, ANSWER_TIMEOUT_MS, route.isWeb() ? 1 : UPGRADE_TRIES);
+            if (status != 101 && route.isWeb() && media) {
+                status = link.upgrade(webHost(route, channel, false), ANSWER_TIMEOUT_MS, 1);
+            }
         } catch (IOException e) {
             if (wire != null) wire.close();
             VpnEngine.closeQuietly(channel);
@@ -994,7 +997,13 @@ final class TelegramBridge {
     }
 
     /** Передано столько, что заморозка соединения не коснулась. */
-    void proved(Route route, TelegramLink link) {
+    synchronized void proved(Route route, TelegramLink link) {
+        if (route.network == network) {
+            solid.add(route.name());
+            for (Search s : searches.values()) {
+                if (s.found != null && s.found.name().equals(route.name())) s.foundAt = 0;
+            }
+        }
         String site = route.kind.site;
         if (site != null && strategies.startFor(site) == link.method) {
             strategies.proved(site, link.method);

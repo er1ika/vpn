@@ -105,11 +105,6 @@ final class StrategyMemory {
     /** Заново читает сохранённое: при запуске и после смены сети. */
     synchronized void reload() {
         bySite.clear();
-        loadSaved();
-    }
-
-    /** Дополняет память способами, которые только что сохранила проверка. */
-    synchronized void loadSaved() {
         for (Map.Entry<String, Desync> saved : store.load().entrySet()) {
             int index = indexOf(saved.getValue());
             if (index < 0) continue;

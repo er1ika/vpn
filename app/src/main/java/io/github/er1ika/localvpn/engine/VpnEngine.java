@@ -129,7 +129,10 @@ public final class VpnEngine {
 
     /** Сохранённые способы изменились снаружи. */
     public void reloadStrategies() {
-        post(strategies::loadSaved);
+        post(() -> {
+            strategies.reload();
+            addresses.clear();
+        });
     }
 
     private void avoid(int ip) {

@@ -18,9 +18,8 @@ final class Ipv6 {
     /** Соединения с этим адресом движок отклоняет. */
     private static final int REFUSED = EngineConfig.ipToInt(EngineConfig.DNS_ADDRESS);
 
-    private byte[] client = new byte[16];
-    /** Настоящий адрес сервера по порту приложения. */
-    private final Map<Integer, byte[]> servers = new HashMap<>();
+    /** Адреса приложения и сервера (32 байта) по порту приложения. */
+    private final Map<Integer, byte[]> addresses = new HashMap<>();
 
     /** Номер датацентра (отрицательный — для файлов); 0 — адрес не из известных. */
     static int datacenter(byte[] p, int off) {
@@ -40,7 +39,9 @@ final class Ipv6 {
 
     /** Ответ «порт закрыт» (ICMPv6) на пакет UDP, чтобы приложение не ждало по IPv6 напрасно. */
     static byte[] unreachable(byte[] p, int length) {
-        if (length < HEADER + Packets.UDP_HEADER || p[6] != Packets.PROTO_UDP) return null;
+        if (length < HEADER + Packets.UDP_HEADER || p[6] != Packets.PROTO_UDP || p[24] == -1) {
+            return null;
+        }
         int quoted = Math.min(length, HEADER + 64);
         byte[] r = new byte[HEADER + 8 + quoted];
         r[0] = 0x60;
@@ -64,9 +65,8 @@ final class Ipv6 {
         int datacenter = datacenter(p, 24);
         int server = datacenter == 0 ? REFUSED : Telegram.mainAddress(datacenter);
         int port = Packets.readShort(p, HEADER);
-        if ((p[HEADER + 13] & Packets.SYN) != 0 || !servers.containsKey(port)) {
-            client = Arrays.copyOfRange(p, 8, 24);
-            servers.put(port, Arrays.copyOfRange(p, 24, 40));
+        if ((p[HEADER + 13] & Packets.SYN) != 0 || !addresses.containsKey(port)) {
+            addresses.put(port, Arrays.copyOfRange(p, 8, 40));
         }
         int total = segment + Packets.IP_HEADER;
         System.arraycopy(p, HEADER, p, Packets.IP_HEADER, segment);
@@ -81,17 +81,17 @@ final class Ipv6 {
 
     /** Обратный перевод; остальные пакеты возвращает как есть. */
     byte[] fromIpv4(byte[] p) {
-        if (Packets.readInt(p, 16) != CLIENT) return p;
-        byte[] server = servers.get(Packets.readShort(p, Packets.IP_HEADER + 2));
-        if (server == null) return p;
+        if (p[0] >>> 4 != 4 || Packets.readInt(p, 16) != CLIENT) return p;
+        byte[] pair = addresses.get(Packets.readShort(p, Packets.IP_HEADER + 2));
+        if (pair == null) return p;
         int segment = p.length - Packets.IP_HEADER;
         byte[] r = new byte[p.length + SHIFT];
         r[0] = 0x60;
         Packets.writeShort(r, 4, segment);
         r[6] = Packets.PROTO_TCP;
         r[7] = 64;
-        System.arraycopy(server, 0, r, 8, 16);
-        System.arraycopy(client, 0, r, 24, 16);
+        System.arraycopy(pair, 16, r, 8, 16);
+        System.arraycopy(pair, 0, r, 24, 16);
         System.arraycopy(p, Packets.IP_HEADER, r, HEADER, segment);
         Packets.writeShort(r, HEADER + 16, 0);
         Packets.writeShort(r, HEADER + 16, Packets.transportChecksum(r, HEADER, 32));

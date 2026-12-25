@@ -134,7 +134,6 @@ final class AddressMemory {
                 && (works || strategies.isConfirmed("youtube.com"))
                 && n.failures >= (works ? ATTEMPTS : FIRST_ATTEMPTS)) {
             n.failures = 0; // список неудач остаётся: в следующий раз попробуем другие способы
-            if (!works) strategies.failed(host, index);
             close(ip, port, now);
             return CLOSED;
         }
