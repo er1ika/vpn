@@ -39,32 +39,54 @@ final class Telegram {
      * Отрицательный номер — адрес только для загрузки файлов. Первым в списке — основной адрес.
      */
     private static final String[][] DATACENTERS = {
-        {"1", "149.154.175.50", "149.154.175.51", "149.154.175.53", "149.154.175.54"},
+        {"1", "149.154.175.50", "149.154.175.51", "149.154.175.53", "149.154.175.54",
+            "149.154.175.55", "149.154.175.56", "149.154.175.57", "149.154.175.58",
+            "149.154.175.59"},
         {"-1", "149.154.175.52"},
-        {"2", "149.154.167.51", "149.154.167.41", "149.154.167.50", "149.154.167.220",
-            "95.161.76.100"},
-        {"-2", "149.154.167.151", "149.154.167.222", "149.154.167.223", "149.154.162.123"},
-        {"3", "149.154.175.100", "149.154.175.101"},
-        {"-3", "149.154.175.102"},
-        {"4", "149.154.167.91", "149.154.167.92"},
-        {"-4", "149.154.164.250", "149.154.166.120", "149.154.166.121", "149.154.167.118",
-            "149.154.165.111", "149.154.165.120", "149.154.165.136"},
-        {"5", "149.154.171.5", "91.108.56.100", "91.108.56.101", "91.108.56.116", "91.108.56.126"},
-        {"-5", "91.108.56.102", "91.108.56.128", "91.108.56.147", "91.108.56.151"},
+        {"2", "149.154.167.51", "149.154.167.40", "149.154.167.41", "149.154.167.50",
+            "149.154.167.71", "149.154.167.220", "95.161.76.100"},
+        {"-2", "149.154.167.151", "149.154.167.222", "149.154.167.223", "149.154.162.123",
+            "149.154.166.120", "149.154.166.121"},
+        {"3", "149.154.175.100", "149.154.175.101", "149.154.175.103", "149.154.175.104"},
+        {"-3", "149.154.175.102", "149.154.175.105", "149.154.175.106", "149.154.175.107"},
+        {"4", "149.154.167.91", "149.154.167.90", "149.154.167.92"},
+        {"-4", "149.154.164.250", "149.154.167.118",
+            "149.154.165.111", "149.154.165.120", "149.154.165.121", "149.154.165.136"},
+        {"5", "149.154.171.5", "91.108.56.100", "91.108.56.101", "91.108.56.116",
+            "91.108.56.126", "91.108.56.130", "91.108.56.149"},
+        {"-5", "91.108.56.102", "91.108.56.127", "91.108.56.128", "91.108.56.147",
+            "91.108.56.151", "91.108.56.156"},
         {"203", "91.105.192.100"},
     };
     private static final int[][] RANGES = new int[NETWORKS.length][];
     /** Соседние адреса принадлежат тому же датацентру: сеть, маска, номер. */
     private static final int[][] AREAS = {
         {EngineConfig.ipToInt("91.108.56.0"), -1 << 10, 5},
+        {EngineConfig.ipToInt("91.108.4.0"), -1 << 10, -4},
+        {EngineConfig.ipToInt("91.108.8.0"), -1 << 10, -3},
+        {EngineConfig.ipToInt("91.108.12.0"), -1 << 10, -4},
+        {EngineConfig.ipToInt("91.108.16.0"), -1 << 10, -5},
+        {EngineConfig.ipToInt("91.108.20.0"), -1 << 10, -2},
+        {EngineConfig.ipToInt("91.105.192.0"), -1 << 9, MEDIA_DATACENTER},
+        {EngineConfig.ipToInt("95.161.64.0"), -1 << 12, 2},
+        {EngineConfig.ipToInt("149.154.164.0"), -1 << 9, -4},
+        {EngineConfig.ipToInt("149.154.166.0"), -1 << 8, -2},
+        {EngineConfig.ipToInt("149.154.168.0"), -1 << 9, -2},
+        {EngineConfig.ipToInt("149.154.170.0"), -1 << 8, -2},
         {EngineConfig.ipToInt("149.154.171.0"), -1 << 8, 5},
-        {EngineConfig.ipToInt("149.154.175.48"), -1 << 4, 1},
-        {EngineConfig.ipToInt("149.154.175.96"), -1 << 4, 3},
-        {EngineConfig.ipToInt("149.154.167.40"), -1 << 3, 2},
-        {EngineConfig.ipToInt("149.154.167.48"), -1 << 3, 2},
-        {EngineConfig.ipToInt("149.154.167.88"), -1 << 3, 4},
-        {EngineConfig.ipToInt("149.154.165.96"), -1 << 5, -4},
-        {EngineConfig.ipToInt("149.154.165.128"), -1 << 4, -4},
+        {EngineConfig.ipToInt("149.154.172.0"), -1 << 9, -1},
+        {EngineConfig.ipToInt("149.154.174.0"), -1 << 8, -1},
+        {EngineConfig.ipToInt("149.154.175.0"), -1 << 6, 1},
+        {EngineConfig.ipToInt("149.154.175.64"), -1 << 6, 3},
+        {EngineConfig.ipToInt("149.154.167.0"), -1 << 6, 2},
+        {EngineConfig.ipToInt("149.154.167.64"), -1 << 4, 2},
+        {EngineConfig.ipToInt("149.154.167.80"), -1 << 4, 4},
+        {EngineConfig.ipToInt("149.154.167.128"), -1 << 7, -2},
+    };
+    /** Настоящие сайты Telegram; соединение с чужим именем в TLS на этих адресах — секрет MTProto. */
+    private static final String[] WEBSITES = {
+        "t.me", "telegram.org", "telegra.ph", "telesco.pe", "fragment.com", "contest.com",
+        "graph.org", "tdesktop.com", "telegram.me", "telegram.dog",
     };
     private static final Map<Integer, Integer> BY_ADDRESS = new HashMap<>();
     private static final Map<Integer, Integer> MAIN_ADDRESS = new HashMap<>();
@@ -117,6 +139,20 @@ final class Telegram {
         int number = (short) (open[DATACENTER] & 0xff | open[DATACENTER + 1] << 8);
         int positive = Math.abs(number);
         return (positive >= 1 && positive <= 5) || positive == MEDIA_DATACENTER ? number : 0;
+    }
+
+    /** Сайт ли это на адресе Telegram: у секрета Fake-TLS в рукопожатии стоит чужое имя. */
+    static boolean isWebsite(byte[] start) {
+        if (start.length < HEADER
+                && (start.length < 6 || !ClientHello.looksLikeTls(start, start.length))) {
+            return true;
+        }
+        ClientHello hello = ClientHello.parse(start, start.length);
+        if (hello == null) return false;
+        for (String site : WEBSITES) {
+            if (hello.host.equals(site) || hello.host.endsWith("." + site)) return true;
+        }
+        return false;
     }
 
     /**
@@ -189,6 +225,8 @@ final class Telegram {
                     || header[0] == 0x16 || (header[0] >= 'A' && header[0] <= 'Z')
                     || Packets.readInt(header, 4) == 0); // похоже на другой протокол
             Arrays.fill(header, TAG, DATACENTER, ABRIDGED);
+            header[DATACENTER] = 1;
+            header[DATACENTER + 1] = 0;
             cipher = decryptor(header, false); // в CTR шифрование и расшифровка — одно и то же
             byte[] closed = cipher.update(header);
             System.arraycopy(header, 0, closed, 0, TAG);

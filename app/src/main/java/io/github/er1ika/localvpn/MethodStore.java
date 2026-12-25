@@ -46,6 +46,11 @@ final class MethodStore implements StrategyStore {
         return result;
     }
 
+    /** Сеть, для которой способы загружены последний раз. */
+    String network() {
+        return network;
+    }
+
     @Override
     public void save(String site, Desync desync) {
         SharedPreferences.Editor editor = prefs.edit();

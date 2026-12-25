@@ -63,8 +63,12 @@ class Datacenter:
         plain = self.decrypt(header)
         if plain[56:60] != b"\xef" * 4:
             raise ValueError("заголовок")
+        number = struct.unpack("<h", plain[60:62])[0]
         if name.endswith(".co.uk"):  # такому входу номер датацентра виден только из заголовка
-            name = f"spare {struct.unpack('<h', plain[60:62])[0]}"
+            name = f"spare {number}"
+        elif name.endswith(".web.telegram.org"):
+            if abs(number) not in (1, 2, 3, 4, 5) or (number < 0) != ("-1." in name):
+                raise ValueError("не указан датацентр")
         self.name = name.encode().ljust(NAME)
         self.pending = b""
 

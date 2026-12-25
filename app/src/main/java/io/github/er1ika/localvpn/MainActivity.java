@@ -66,6 +66,24 @@ public final class MainActivity extends Activity {
         bindSwitch(R.id.telegram_row, R.id.telegram_switch, settings.telegramSpare(),
                 settings::setTelegramSpare);
         bindSwitch(R.id.relays_row, R.id.relays_switch, settings.relays(), settings::setRelays);
+        if (!settings.serversAsked()) askAboutServers();
+    }
+
+    private void askAboutServers() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.servers_title)
+                .setMessage(R.string.servers_question)
+                .setCancelable(false)
+                .setPositiveButton(R.string.servers_allow, (d, which) -> allowServers(true))
+                .setNegativeButton(R.string.servers_refuse, (d, which) -> allowServers(false))
+                .show();
+    }
+
+    private void allowServers(boolean allowed) {
+        settings.setServers(allowed);
+        ((Switch) findViewById(R.id.telegram_switch)).setChecked(allowed);
+        ((Switch) findViewById(R.id.relays_switch)).setChecked(allowed);
+        applySettings();
     }
 
     private void bindSwitch(int row, int id, boolean value, Consumer<Boolean> save) {

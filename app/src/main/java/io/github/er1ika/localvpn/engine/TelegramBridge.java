@@ -54,6 +54,7 @@ final class TelegramBridge {
     private static final long CONNECT_TIMEOUT_MS = 2_000;
     private static final long REDIAL_MS = 250;
     private static final int WEB_ATTEMPTS = 5;
+    private static final long WEB_GAP_MS = 500;
     /** Меньше: на тот же адрес уже идёт {@link Kind#WEB}. */
     private static final int FRONT_ATTEMPTS = 3;
     private static final int DIRECT_ATTEMPTS = 2;
@@ -65,7 +66,7 @@ final class TelegramBridge {
     private static final long PAUSE_MS = 15_000;
     private static final long MAX_PAUSE_MS = 2 * 60_000;
     /** Сбои, случившиеся почти сразу друг за другом, — это один сбой: пропала связь. */
-    private static final long SAME_FAILURE_MS = 2_000;
+    private static final long SAME_FAILURE_MS = 250;
     /** Пауза после безуспешного поиска; с каждым разом вдвое больше. */
     private static final long RETRY_MS = 5_000;
     private static final long MAX_RETRY_MS = 30_000;
@@ -75,7 +76,7 @@ final class TelegramBridge {
     private static final long SPARE_GAP_MS = 400;
     /** Сколько раз просить занятый домен в одном соединении. */
     private static final int UPGRADE_TRIES = 8;
-    private static final int PARALLEL_SEARCHES = 3;
+    private static final int PARALLEL_SEARCHES = 4;
     /** Сколько соединений могут одновременно подключаться. На уже открытые не влияет. */
     private static final int PARALLEL_CONNECTS = 6;
     private static final int MAX_TUNNELS = 150;
@@ -93,8 +94,8 @@ final class TelegramBridge {
      * 180 байтов. В сети с большой задержкой хватит и того, что успеет прийти за отведённое время.
      */
     private static final int QUESTIONS = 130;
-    private static final long SERIES_MS = 15_000;
-    private static final long FROZEN_MS = 4_000;
+    private static final long SERIES_MS = 2_500;
+    private static final long FROZEN_MS = 1_500;
     /** Как часто смотреть, не ответил ли уже кто-нибудь. */
     private static final long LOOK_MS = 100;
     /** Умершее соединение обнаруживает ядро: столько ждёт подтверждения от сервера. */
@@ -274,6 +275,7 @@ final class TelegramBridge {
         }
     }
 
+    final TelegramStats stats = new TelegramStats();
     private final EngineConfig config;
     private final DnsResolver resolver;
     private final SocketControl control;
@@ -299,6 +301,7 @@ final class TelegramBridge {
     private final java.util.Set<Integer> preparing = new java.util.HashSet<>();
 
     private final Semaphore connecting = new Semaphore(PARALLEL_CONNECTS);
+    private final Map<Integer, Dialer.Pace> paces = new ConcurrentHashMap<>();
     /** Ключ — первый адрес веб-входа. */
     private final Map<String, Semaphore> dialing = new ConcurrentHashMap<>();
     private final List<byte[]> cloudflare = new ArrayList<>();
@@ -347,6 +350,7 @@ final class TelegramBridge {
         failures.clear();
         failedAt.clear();
         bestSpare = null;
+        paces.clear();
         closeReady();
     }
 
@@ -767,7 +771,7 @@ final class TelegramBridge {
             timer.schedule(() -> workers.execute(() -> {
                 TelegramLink link = null;
                 try {
-                    link = open(route, target);
+                    if (!isBusy(route)) link = open(route, target);
                 } catch (IOException | RuntimeException e) {
                     // Обойдёмся: о сбоях пути сообщат настоящие соединения.
                 }
@@ -844,8 +848,11 @@ final class TelegramBridge {
                 wire = tls;
                 tls.handshake(desync, control, ANSWER_TIMEOUT_MS);
             }
-            link = new TelegramLink.Web(wire, selector, route.isWeb() ? 0 : target.datacenter);
+            link = new TelegramLink.Web(wire, selector, target.datacenter);
             status = link.upgrade(host, ANSWER_TIMEOUT_MS, route.isWeb() ? 1 : UPGRADE_TRIES);
+            if (status != 101 && route.isWeb() && media) {
+                status = link.upgrade(webHost(route, channel, false), ANSWER_TIMEOUT_MS, 1);
+            }
         } catch (IOException e) {
             if (wire != null) wire.close();
             VpnEngine.closeQuietly(channel);
@@ -869,7 +876,7 @@ final class TelegramBridge {
         for (int i = 0; i < count; i++) {
             attempts.add(Packets.intToBytes(EngineConfig.ipToInt(doors[i * 2 % doors.length])));
         }
-        Semaphore gate = dialing.computeIfAbsent(doors[0], ip -> new Semaphore(PARALLEL_DIALS));
+        Semaphore gate = dialing.computeIfAbsent(doors[0], ip -> new Semaphore(PARALLEL_DIALS, true));
         try {
             gate.acquire();
         } catch (InterruptedException e) {
@@ -877,10 +884,17 @@ final class TelegramBridge {
             throw new IOException(e);
         }
         try {
-            return watched(Dialer.connect(attempts, 443, REDIAL_MS, CONNECT_TIMEOUT_MS));
+            return watched(Dialer.connect(attempts, 443, WEB_GAP_MS, CONNECT_TIMEOUT_MS,
+                    ip -> paces.computeIfAbsent(Packets.readInt(ip, 0), i -> new Dialer.Pace())));
         } finally {
             gate.release();
         }
+    }
+
+    /** Ждут ли подключения другие соединения: тогда открывать что-то про запас не время. */
+    private boolean isBusy(Route route) {
+        Semaphore gate = route.isWeb() ? dialing.get(ENTRANCES[route.number - 1][0]) : null;
+        return gate != null && gate.availablePermits() < PARALLEL_DIALS;
     }
 
     /** Имя того входа, который ответил: чужое имя он не примет. */

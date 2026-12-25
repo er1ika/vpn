@@ -40,6 +40,14 @@
                 android:background="@drawable/card"
                 android:orientation="vertical" />
 
+            <TextView
+                android:id="@+id/telegram_live"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="16dp"
+                android:textColor="@color/text_secondary"
+                android:textSize="14sp" />
+
             <Button
                 android:id="@+id/again"
                 android:layout_width="match_parent"

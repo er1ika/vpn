@@ -29,7 +29,9 @@ public final class SiteProbe {
         /** Ответ есть, но загрузка оборвалась. */
         FROZEN,
         /** Открывается, но сайт видит российский адрес и не пускает. */
-        REFUSED
+        REFUSED,
+        /** Обход работает, но сайт просит обращаться пореже. */
+        BUSY
     }
 
     /** Страница Cloudflare, на которой видно, из какой страны пришёл запрос. */
@@ -97,6 +99,11 @@ public final class SiteProbe {
                 if (n < 0) {
                     return received == 0 ? Result.FROZEN
                             : text.indexOf(FROM_RUSSIA) >= 0 ? Result.REFUSED : Result.OK;
+                }
+                if (received == 0) {
+                    String start = StandardCharsets.US_ASCII.decode(
+                            tls.plain.duplicate()).toString();
+                    if (start.startsWith("HTTP/1.1 429")) return Result.BUSY;
                 }
                 received += n;
                 if (path.equals(TRACE)) text.append(StandardCharsets.US_ASCII.decode(tls.plain));

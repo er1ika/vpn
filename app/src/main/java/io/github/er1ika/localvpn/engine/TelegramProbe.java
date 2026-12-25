@@ -25,6 +25,14 @@ public final class TelegramProbe {
         StrategyMemory strategies = new StrategyMemory(store);
         strategies.reload();
         TelegramBridge bridge = new TelegramBridge(config, resolver, control, strategies);
+        try {
+            return check(bridge);
+        } finally {
+            bridge.close();
+        }
+    }
+
+    static Map<Integer, Way> check(TelegramBridge bridge) throws InterruptedException {
         ExecutorService workers = Executors.newFixedThreadPool(PARALLEL);
         try {
             Map<Integer, Way> result = new TreeMap<>();
@@ -39,7 +47,6 @@ public final class TelegramProbe {
             return result;
         } finally {
             workers.shutdownNow();
-            bridge.close();
         }
     }
 

@@ -31,6 +31,7 @@ final class TcpConnection implements VpnEngine.Selectable {
     /** То же для Telegram: часть соединений там теряется целиком, а новое обычно проходит. */
     private static final long REDIAL_MS = 1_000;
     private static final long RECHECK_MS = 2_000;
+    private static final long WEBSITE_CONNECT_MS = 10_000;
     private static final long HELLO_TIMEOUT_MS = 500;
     /** Сколько соединение с адресом Telegram может молчать, пока неясно, куда его направить. */
     private static final long UNDECIDED_TIMEOUT_MS = 60_000;
@@ -252,7 +253,8 @@ final class TcpConnection implements VpnEngine.Selectable {
         byte[] start = queued();
         boolean tls = start.length >= 6 && ClientHello.looksLikeTls(start, start.length);
         boolean expired = helloDeadline != 0 && now >= helloDeadline;
-        if (!tls && start.length < Telegram.HEADER && !clientFinished && !expired) {
+        int needed = tls ? ClientHello.recordLength(start, start.length) : Telegram.HEADER;
+        if (start.length < needed && !clientFinished && !expired) {
             if (helloDeadline == 0) helloDeadline = now + HELLO_TIMEOUT_MS;
             engine.wakeAt(helloDeadline);
             return;
@@ -262,7 +264,14 @@ final class TcpConnection implements VpnEngine.Selectable {
         int datacenter = tls || start.length < Telegram.HEADER || Telegram.framing(start) == 0
                 ? 0 : Telegram.datacenter(key.serverIp, start);
         if (datacenter == 0) {
-            connect(now); // сайт или что-то незнакомое: подключаемся как обычно
+            if (!Telegram.isWebsite(start)) {
+                engine.telegram.stats.unknown();
+                reset();
+                return;
+            }
+            connect(now); // сайт вроде t.me: подключаемся как обычно
+            connectDeadline = Math.min(connectDeadline, now + WEBSITE_CONNECT_MS);
+            engine.wakeAt(connectDeadline);
             return;
         }
         helloHandled = true; // маскировкой занимается TelegramBridge

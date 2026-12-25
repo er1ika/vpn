@@ -3,6 +3,9 @@ package io.github.er1ika.localvpn;
 import android.app.Activity;
 import android.net.ConnectivityManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -16,12 +19,14 @@ import io.github.er1ika.localvpn.engine.SiteProbe;
 import io.github.er1ika.localvpn.engine.SiteProbe.Result;
 import io.github.er1ika.localvpn.engine.SocketControl;
 import io.github.er1ika.localvpn.engine.TelegramProbe;
+import io.github.er1ika.localvpn.engine.TelegramStats;
 import io.github.er1ika.localvpn.engine.Threads;
 import io.github.er1ika.localvpn.engine.VpnEngine;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Проверяет известные сервисы всеми способами и запоминает подошедшие для текущей сети. */
 public final class CheckActivity extends Activity {
@@ -48,7 +53,33 @@ public final class CheckActivity extends Activity {
         }
     }
 
+    /** Итог проверки; повторно к сайту в ближайшие минуты не обращаемся. */
+    private static final class Verdict {
+        final String text;
+        final int color;
+        final long until;
+
+        Verdict(String text, int color, long until) {
+            this.text = text;
+            this.color = color;
+            this.until = until;
+        }
+    }
+
+    private static final long KEEP_GOOD_MS = 5 * 60_000;
+    private static final long KEEP_BAD_MS = 60_000;
+    /** Пауза между способами: десяток соединений подряд сайты и фильтры принимают за атаку. */
+    private static final long PAUSE_MS = 1_200;
+    private static final long REFRESH_MS = 1_000;
+    /** Ключ — сеть, настройки и сервис. Живёт, пока живёт приложение. */
+    private static final Map<String, Verdict> verdicts = new ConcurrentHashMap<>();
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable refresh = this::showTelegramStats;
     private final List<Thread> running = new ArrayList<>();
+    private String conditions = "";
+    private Map<String, Desync> known = Collections.emptyMap();
+    private TextView live;
     private Settings settings;
     private MethodStore store;
     private TextView[] values;
@@ -70,9 +101,43 @@ public final class CheckActivity extends Activity {
             values[service.ordinal()] = row.findViewById(R.id.result);
             list.addView(row);
         }
+        live = findViewById(R.id.telegram_live);
         button = findViewById(R.id.again);
         button.setOnClickListener(v -> start());
         start();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        showTelegramStats();
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(refresh);
+        super.onPause();
+    }
+
+    /** Проверка опрашивает датацентры сама, а здесь видно, что получает приложение Telegram. */
+    private void showTelegramStats() {
+        VpnEngine engine = LocalVpnService.engine;
+        TelegramStats stats = engine == null ? null : engine.telegramStats();
+        String text;
+        if (stats == null) {
+            text = getString(R.string.live_off);
+        } else if (stats.total() + stats.foreign() == 0) {
+            text = getString(R.string.live_none);
+        } else {
+            text = getString(R.string.live_stats, stats.total(), stats.alive(), stats.dead(),
+                    stats.foreign());
+            if (stats.lastWait() >= 0) {
+                text += ' ' + getString(R.string.live_wait, stats.lastWait() / 1000f);
+            }
+        }
+        if (!text.contentEquals(live.getText())) live.setText(text);
+        handler.removeCallbacks(refresh);
+        handler.postDelayed(refresh, REFRESH_MS);
     }
 
     @Override
@@ -83,12 +148,18 @@ public final class CheckActivity extends Activity {
 
     private void start() {
         button.setEnabled(false);
-        store.load(); // заодно определяет текущую сеть
+        known = store.load(); // заодно определяет текущую сеть
+        conditions = store.network() + "|" + settings.fingerprint() + "|";
         ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
         DnsResolver resolver = LocalVpnService.resolver(settings, connectivity,
                 connectivity::getActiveNetwork);
         SocketControl control = new AndroidSocket(this);
         for (Service service : Service.values()) {
+            Verdict verdict = verdicts.get(conditions + service);
+            if (verdict != null && SystemClock.elapsedRealtime() < verdict.until) {
+                show(service, verdict.text + '\n' + getString(R.string.check_recent), verdict.color);
+                continue;
+            }
             show(service, getString(R.string.check_running), R.color.text_secondary);
             Thread t = Threads.create(() -> {
                 try {
@@ -102,25 +173,32 @@ public final class CheckActivity extends Activity {
             running.add(t);
             t.start();
         }
+        button.setEnabled(running.isEmpty());
     }
 
     // ---- Фоновые потоки, по одному на сервис ----
 
     private void check(Service service, DnsResolver resolver, SocketControl control) {
-        List<Desync> methods = SiteProbe.candidates();
+        List<Desync> methods = new ArrayList<>(SiteProbe.candidates());
+        String page = service.pages[0];
+        Desync remembered = known.get(SiteProbe.siteOf(page.substring(0, page.indexOf('/'))));
+        if (methods.remove(remembered)) methods.add(0, remembered); // обычно хватает его одного
         Result best = Result.NO_ANSWER;
         for (int i = 0; i < methods.size() && !Thread.currentThread().isInterrupted(); i++) {
             Desync method = methods.get(i);
+            if (i > 0) SystemClock.sleep(PAUSE_MS);
             String progress = getString(R.string.check_progress, i + 1, methods.size());
             runOnUiThread(() -> show(service, progress, R.color.text_secondary));
             Result result = checkPages(service, method, resolver, control);
-            if (result == Result.OK) {
+            if (result == Result.OK || result == Result.BUSY) {
                 finished(service, method, result);
                 return;
             }
             if (result == Result.NO_DNS || result == Result.NO_CONNECTION
                     || result == Result.REFUSED) {
-                finished(service, null, result); // от способа это не зависит
+                // От способа это не зависит. Но раньше сайт отвечал: значит, устал от проверок.
+                boolean limited = result == Result.NO_CONNECTION && i > 0;
+                finished(service, null, limited ? Result.BUSY : result);
                 return;
             }
             if (result == Result.FROZEN) best = result;
@@ -133,7 +211,9 @@ public final class CheckActivity extends Activity {
         EngineConfig config = new EngineConfig(null, true, spare);
         Map<Integer, TelegramProbe.Way> ways;
         try {
-            ways = TelegramProbe.check(config, resolver, control, store);
+            VpnEngine engine = LocalVpnService.engine;
+            ways = engine != null ? engine.checkTelegram()
+                    : TelegramProbe.check(config, resolver, control, store);
         } catch (InterruptedException e) {
             return; // экран закрыт
         }
@@ -156,7 +236,7 @@ public final class CheckActivity extends Activity {
         }
         String result = text.toString();
         int color = closed == ways.size() ? R.color.error : R.color.accent;
-        finished(() -> show(Service.TELEGRAM, result, color));
+        finished(() -> conclude(Service.TELEGRAM, result, color, closed == 0));
     }
 
     private static Result checkPages(Service service, Desync method, DnsResolver resolver,
@@ -170,6 +250,7 @@ public final class CheckActivity extends Activity {
                 result = SiteProbe.check(host, path, method, resolver, control);
             }
             if (result != Result.OK) return result;
+            SystemClock.sleep(PAUSE_MS / 4);
         }
         return Result.OK;
     }
@@ -187,12 +268,14 @@ public final class CheckActivity extends Activity {
     private void finished(Service service, Desync method, Result result) {
         finished(() -> {
             if (method == null) {
-                show(service, getString(explain(result)), R.color.error);
+                conclude(service, getString(explain(result)), R.color.error, false);
             } else {
                 String name = getResources().getStringArray(
                         R.array.mode_names)[Settings.Mode.of(method).ordinal()];
-                show(service, method == Desync.NONE ? getString(R.string.check_plain)
-                        : getString(R.string.check_ok, name), R.color.accent);
+                String text = method == Desync.NONE ? getString(R.string.check_plain)
+                        : getString(R.string.check_ok, name);
+                if (result == Result.BUSY) text += ' ' + getString(R.string.check_busy);
+                conclude(service, text, R.color.accent, true);
                 remember(service, method);
             }
         });
@@ -216,8 +299,15 @@ public final class CheckActivity extends Activity {
             case NO_CONNECTION: return R.string.check_no_connection;
             case FROZEN: return R.string.check_frozen;
             case REFUSED: return R.string.check_refused;
+            case BUSY: return R.string.check_limited;
             default: return R.string.check_no_answer;
         }
+    }
+
+    private void conclude(Service service, String text, int color, boolean good) {
+        show(service, text, color);
+        verdicts.put(conditions + service, new Verdict(text, color,
+                SystemClock.elapsedRealtime() + (good ? KEEP_GOOD_MS : KEEP_BAD_MS)));
     }
 
     private void show(Service service, String text, int color) {

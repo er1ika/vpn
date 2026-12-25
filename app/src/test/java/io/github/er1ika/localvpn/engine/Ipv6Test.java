@@ -1,0 +1,70 @@
+package io.github.er1ika.localvpn.engine;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
+
+import java.net.InetAddress;
+import java.util.Arrays;
+import org.junit.Test;
+
+public class Ipv6Test {
+    private static byte[] address(String text) throws Exception {
+        return InetAddress.getByName(text).getAddress();
+    }
+
+    @Test
+    public void knowsTelegramDatacenters() throws Exception {
+        assertEquals(1, Ipv6.datacenter(address("2001:b28:f23d:f001::a"), 0));
+        assertEquals(2, Ipv6.datacenter(address("2001:67c:4e8:f002::a"), 0));
+        assertEquals(-2, Ipv6.datacenter(address("2001:67c:4e8:f002::d"), 0));
+        assertEquals(-4, Ipv6.datacenter(address("2001:67c:4e8:f004::b"), 0));
+        assertEquals(-4, Ipv6.datacenter(address("2001:67c:4e8:f004::d"), 0));
+        assertEquals(5, Ipv6.datacenter(address("2001:b28:f23f:f005::a"), 0));
+        assertEquals(203, Ipv6.datacenter(address("2a0a:f280:203:a:5000::100"), 0));
+        assertEquals(0, Ipv6.datacenter(address("2606:4700::6810:1"), 0));
+        assertEquals(0, Ipv6.datacenter(address("2001:67c:4e8:f009::a"), 0));
+    }
+
+    @Test
+    public void translatesThereAndBack() throws Exception {
+        byte[] client = address("fd6c:7670:6e::1");
+        byte[] server = address("2001:67c:4e8:f002::a");
+        byte[] p = new byte[9000];
+        p[0] = 0x60;
+        Packets.writeShort(p, 4, 24);
+        p[6] = Packets.PROTO_TCP;
+        System.arraycopy(client, 0, p, 8, 16);
+        System.arraycopy(server, 0, p, 24, 16);
+        Packets.writeShort(p, 40, 40000);
+        Packets.writeShort(p, 42, 443);
+        p[52] = 0x60;
+        p[53] = Packets.SYN;
+        Ipv6 ipv6 = new Ipv6();
+        assertEquals(44, ipv6.toIpv4(p, 64));
+        assertEquals(EngineConfig.ipToInt("149.154.167.51"), Packets.readInt(p, 16));
+        assertEquals(443, Packets.readShort(p, 22));
+
+        byte[] reply = Packets.tcp(Packets.readInt(p, 16), 443, Packets.readInt(p, 12), 40000,
+                7, 8, Packets.ACK, 100, new byte[0], new byte[] {1, 2, 3}, 0, 3);
+        byte[] back = ipv6.fromIpv4(reply);
+        assertEquals(63, back.length);
+        assertArrayEquals(server, Arrays.copyOfRange(back, 8, 24));
+        assertArrayEquals(client, Arrays.copyOfRange(back, 24, 40));
+        assertEquals(0, Packets.transportChecksum(back, 40, 32)); // с верной суммой получается ноль
+        byte[] other = Packets.tcp(1, 2, 3, 4, 5, 6, Packets.ACK, 7, new byte[0], new byte[0], 0, 0);
+        assertSame(other, ipv6.fromIpv4(other));
+    }
+
+    @Test
+    public void ignoresShortAndForeignPackets() {
+        byte[] p = new byte[100];
+        p[0] = 0x60;
+        p[6] = Packets.PROTO_UDP;
+        assertEquals(0, new Ipv6().toIpv4(p, 100));
+        p[6] = Packets.PROTO_TCP;
+        assertEquals(0, new Ipv6().toIpv4(p, 45));
+        Packets.writeShort(p, 4, 90);
+        assertEquals(0, new Ipv6().toIpv4(p, 100));
+    }
+}

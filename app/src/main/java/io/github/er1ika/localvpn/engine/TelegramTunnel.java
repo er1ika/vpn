@@ -30,6 +30,10 @@ final class TelegramTunnel {
     /** Всё, что отправило приложение до первого ответа; null — повторять уже нельзя. */
     private ByteArrayOutputStream replay = new ByteArrayOutputStream();
 
+    private long begun;
+    private boolean opened;
+    private boolean answered;
+
     TelegramTunnel(TelegramBridge bridge, SocketChannel app, TelegramBridge.Target target) {
         this.bridge = bridge;
         this.app = app;
@@ -37,12 +41,15 @@ final class TelegramTunnel {
     }
 
     void run() {
+        begun = VpnEngine.now();
         try (Selector selector = Selector.open()) {
             SelectionKey key = app.register(selector, SelectionKey.OP_READ);
             while (replay.size() < Telegram.HEADER) {
                 selector.selectedKeys().clear();
                 if (selector.select(START_TIMEOUT_MS) == 0 || readApp(null) < 0) return;
             }
+            bridge.stats.opened();
+            opened = true;
             TelegramBridge.Route failed = null;
             for (int i = 0; i < ATTEMPTS && replay != null; i++) {
                 TelegramBridge.Route route = waitForRoute(selector, key, failed);
@@ -62,6 +69,7 @@ final class TelegramTunnel {
         } catch (IOException | RuntimeException e) {
             // Закрываем соединение: приложение откроет новое.
         } finally {
+            if (opened && !answered) bridge.stats.silent();
             VpnEngine.closeQuietly(app);
         }
     }
@@ -105,6 +113,7 @@ final class TelegramTunnel {
         byte[] start = replay.toByteArray();
         link.queue(start, 0, start.length);
         ByteBuffer toApp = ByteBuffer.allocate(0);
+        ByteArrayOutputStream firstBytes = new ByteArrayOutputStream();
         long received = 0;
         long started = VpnEngine.now();
         long lastData = started;
@@ -113,17 +122,29 @@ final class TelegramTunnel {
             if (toApp.hasRemaining()) app.write(toApp);
             if (!toApp.hasRemaining()) {
                 byte[] data = link.receive();
-                if (data == null) return received > 0;
+                if (data == null) return received >= 12;
                 if (data.length > 0) {
-                    if (received == 0) {
-                        replay = null;
-                        bridge.answered(route);
-                    }
-                    if (received < PROVED_BYTES && received + data.length >= PROVED_BYTES) {
-                        bridge.proved(route, link);
-                    }
+                    boolean wasUnanswered = received < 12;
                     received += data.length;
                     lastData = VpnEngine.now();
+                    if (received < 12) {
+                        firstBytes.write(data, 0, data.length);
+                        continue;
+                    }
+                    if (wasUnanswered) {
+                        answered = true;
+                        bridge.stats.answered(VpnEngine.now() - begun);
+                        replay = null;
+                        bridge.answered(route);
+                        if (firstBytes.size() > 0) {
+                            firstBytes.write(data, 0, data.length);
+                            data = firstBytes.toByteArray();
+                            firstBytes.reset();
+                        }
+                    }
+                    if (received - data.length < PROVED_BYTES && received >= PROVED_BYTES) {
+                        bridge.proved(route, link);
+                    }
                     toApp = ByteBuffer.wrap(data);
                     continue;
                 }
@@ -138,7 +159,7 @@ final class TelegramTunnel {
                     return true;
                 }
             }
-            if (received == 0 && replay != null && replay.size() <= LARGE_UPLOAD) {
+            if (received < 12 && replay != null && replay.size() <= LARGE_UPLOAD) {
                 long left = started + FIRST_ANSWER_MS - VpnEngine.now();
                 if (left <= 0) return false;
                 wait = wait == 0 ? left : Math.min(wait, left);

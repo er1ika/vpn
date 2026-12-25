@@ -12,6 +12,12 @@ public final class EngineConfig {
     public static final String TUN_ADDRESS = "10.111.222.1";
     public static final String DNS_ADDRESS = "10.111.222.2";
 
+    /** Нужен только Telegram: остальным приложениям DNS не выдаёт адресов IPv6, см. {@link Ipv6}. */
+    public static final String TUN_ADDRESS_6 = "fd6c:7670:6e::1";
+    /** Все адреса интернета по IPv6. */
+    public static final String ROUTE_6 = "2000::";
+    public static final int ROUTE_6_PREFIX = 3;
+
     /** null — автоматический подбор для каждого сайта. */
     public final Desync desync;
     /** Отклонять UDP/443, чтобы приложения перешли с QUIC на TCP, где работает {@link Desync}. */
