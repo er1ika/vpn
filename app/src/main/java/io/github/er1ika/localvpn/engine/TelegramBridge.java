@@ -94,15 +94,15 @@ final class TelegramBridge {
      * 180 байтов. В сети с большой задержкой хватит и того, что успеет прийти за отведённое время.
      */
     private static final int QUESTIONS = 130;
-    private static final long SERIES_MS = 2_500;
-    private static final long FROZEN_MS = 1_500;
+    private static final long SERIES_MS = 12_000;
+    private static final long FROZEN_MS = 2_500;
     /** Как часто смотреть, не ответил ли уже кто-нибудь. */
     private static final long LOOK_MS = 100;
     /** Умершее соединение обнаруживает ядро: столько ждёт подтверждения от сервера. */
     private static final int LOST_MS = 10_000;
     private static final int KEEPALIVE_S = 60;
     /** Сколько ещё способов маскировки попробовать, если соединение обрывается. */
-    private static final int WEAK_ATTEMPTS = 4;
+    private static final int WEAK_ATTEMPTS = 8;
 
     /** Сколько держать соединение, открытое про запас. */
     private static final long READY_MS = 45_000;
@@ -623,6 +623,7 @@ final class TelegramBridge {
                 : route.kind == Kind.DIRECT ? 1 : route.kind == Kind.SPARE_TLS ? 4 : 2;
         int method = site == null ? 0 : strategies.startFor(site);
         int weak = -1; // способ, с которым соединение отвечает, но обрывается
+        boolean[] weakMethods = new boolean[Desync.AUTO_ORDER.length];
         boolean[] tried = new boolean[Desync.AUTO_ORDER.length];
         Quality best = Quality.NONE;
         for (int i = 0; i < attempts && !Thread.currentThread().isInterrupted(); i++) {
@@ -642,16 +643,24 @@ final class TelegramBridge {
             }
             if (quality == Quality.GOOD) {
                 best = quality;
-                if (weak >= 0) strategies.reject(site, weak);
-                if (site != null) strategies.worked(site, method);
+                if (site != null) {
+                    for (int m = 0; m < weakMethods.length; m++) {
+                        if (weakMethods[m]) strategies.reject(site, m);
+                    }
+                    if (enough) strategies.worked(site, method);
+                    else strategies.proved(site, method);
+                }
                 break;
             }
-            if (quality == Quality.WEAK && weak < 0) {
-                best = quality;
-                if (site == null) break;
-                strategies.worked(site, method);
-                weak = method;
-                attempts = Math.min(attempts, i + 1 + WEAK_ATTEMPTS);
+            if (quality == Quality.WEAK) {
+                if (site != null) weakMethods[method] = true;
+                if (weak < 0) {
+                    best = quality;
+                    if (site == null) break;
+                    strategies.worked(site, method);
+                    weak = method;
+                    attempts = Math.min(attempts, i + 1 + WEAK_ATTEMPTS);
+                }
             }
             // Остальные способы пробуем, не трогая память: соединения пока идут прежним.
             for (method = 0; method < tried.length && tried[method]; ) method++;
@@ -1002,5 +1011,11 @@ final class TelegramBridge {
         if (site != null && strategies.startFor(site) == link.method) {
             strategies.proved(site, link.method);
         }
+    }
+
+    /** Способ, которым открыто соединение, уже признан негодным после проверки объёмом. */
+    boolean isRejected(Route route, TelegramLink link) {
+        String site = route.kind.site;
+        return site != null && strategies.isRejected(site, link.method);
     }
 }

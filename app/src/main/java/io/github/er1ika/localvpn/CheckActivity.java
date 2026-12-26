@@ -282,8 +282,9 @@ public final class CheckActivity extends Activity {
     }
 
     private void remember(Service service, Desync method) {
-        String page = service.pages[0];
-        store.save(SiteProbe.siteOf(page.substring(0, page.indexOf('/'))), method);
+        for (String page : service.pages) {
+            store.save(SiteProbe.siteOf(page.substring(0, page.indexOf('/'))), method);
+        }
         VpnEngine engine = LocalVpnService.engine;
         if (settings.mode() != Settings.Mode.AUTO) {
             settings.setMode(Settings.Mode.AUTO); // только он использует подобранное

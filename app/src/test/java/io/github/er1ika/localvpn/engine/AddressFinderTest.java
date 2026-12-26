@@ -17,6 +17,8 @@ public class AddressFinderTest {
         assertTrue(AddressFinder.covers("i.ytimg.com"));
         assertFalse(AddressFinder.covers("rr1---sn-abc.googlevideo.com"));
         assertFalse(AddressFinder.covers("maps.googleapis.com"));
+        assertTrue(AddressFinder.covers("gateway.discord.gg"));
+        assertFalse(AddressFinder.covers("rotterdam123.discord.gg"));
     }
 
     @Test

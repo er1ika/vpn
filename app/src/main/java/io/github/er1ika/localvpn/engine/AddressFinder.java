@@ -47,7 +47,7 @@ public final class AddressFinder implements DnsResolver {
     };
     /** Их отдаёт любой из адресов Cloudflare, выделенных Discord. Серверы звонков сюда не входят. */
     private static final String[] DISCORD_DOMAINS = {
-        "discord.com", "discordapp.com", "discordapp.net",
+        "discord.com", "discordapp.com", "discordapp.net", "gateway.discord.gg",
     };
     /**
      * Все эти сайты Telegram отдаёт и адрес {@link Telegram#SPARE_WEBSITE}, а выданные DNS закрыты.

@@ -19,7 +19,7 @@ import java.util.Map;
  */
 final class MethodStore implements StrategyStore {
     private static final int MAX_ENTRIES = 1000;
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final String VERSION_KEY = "version";
 
     private final Context context;
