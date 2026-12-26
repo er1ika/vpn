@@ -155,13 +155,7 @@ public final class LocalVpnService extends VpnService {
 
     private void startEngine() throws IOException {
         Settings settings = new Settings(this);
-        ParcelFileDescriptor descriptor;
-        try {
-            descriptor = builder(settings).addAddress(EngineConfig.TUN_ADDRESS_6, 126)
-                    .addRoute(EngineConfig.ROUTE_6, EngineConfig.ROUTE_6_PREFIX).establish();
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            descriptor = builder(settings).establish(); // на телефоне нет IPv6
-        }
+        ParcelFileDescriptor descriptor = builder(settings).establish();
         if (descriptor == null) throw new IOException(getString(R.string.error_no_permission));
         AndroidTun tun = new AndroidTun(descriptor);
         VpnEngine next = new VpnEngine(tun,

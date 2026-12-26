@@ -152,12 +152,15 @@ final class TelegramTunnel {
             boolean sent = link.flush(); // после чтения: на «пинг» сервера нужно ответить сразу
             long wait = 0; // без ограничения
             boolean waitsForServer = !toApp.hasRemaining();
-            if (waitsForServer && link.incomplete()) {
+            if (waitsForServer && (link.incomplete()
+                    || (received < PROVED_BYTES && bridge.isRejected(route, link)))) {
                 wait = lastData + CUT_TIMEOUT_MS - VpnEngine.now();
                 if (wait <= 0) {
-                    bridge.frozen(route, link);
+                    if (link.incomplete()) bridge.frozen(route, link);
                     return true;
                 }
+            } else if (waitsForServer && received < PROVED_BYTES) {
+                wait = CUT_TIMEOUT_MS;
             }
             if (received < 12 && replay != null && replay.size() <= LARGE_UPLOAD) {
                 long left = started + FIRST_ANSWER_MS - VpnEngine.now();

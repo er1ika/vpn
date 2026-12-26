@@ -154,6 +154,12 @@ final class StrategyMemory {
         return e != null && e.worked;
     }
 
+    /** Способ признан негодным: отвечает, но замирает после первых килобайтов. */
+    synchronized boolean isRejected(String host, int index) {
+        Choice e = bySite.get(siteOf(host));
+        return e != null && e.bad[index];
+    }
+
     synchronized boolean workedSince(String host, long time) {
         Choice e = bySite.get(siteOf(host));
         return e != null && e.worked && e.workedAt >= time;
@@ -192,10 +198,8 @@ final class StrategyMemory {
         int[] votes = new int[COUNT];
         for (Map.Entry<String, Choice> other : bySite.entrySet()) {
             Choice c = other.getValue();
-            boolean trusted = other.getKey().equals("telegram.org")
-                    ? c.proved : (c.worked || c.saved);
             // Первый способ ничего не доказывает: сайт, может быть, и не закрыт.
-            if (trusted && c.index != firstFor(other.getKey())) votes[c.index]++;
+            if ((c.worked || c.saved) && c.index != firstFor(other.getKey())) votes[c.index]++;
         }
         int best = -1;
         for (int i = 0; i < COUNT; i++) {
