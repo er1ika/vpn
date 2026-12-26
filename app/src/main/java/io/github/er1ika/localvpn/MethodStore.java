@@ -19,6 +19,8 @@ import java.util.Map;
  */
 final class MethodStore implements StrategyStore {
     private static final int MAX_ENTRIES = 1000;
+    private static final int VERSION = 2;
+    private static final String VERSION_KEY = "version";
 
     private final Context context;
     private final SharedPreferences prefs;
@@ -27,6 +29,9 @@ final class MethodStore implements StrategyStore {
     MethodStore(Context context) {
         this.context = context;
         prefs = context.getSharedPreferences("methods", Context.MODE_PRIVATE);
+        if (prefs.getInt(VERSION_KEY, 0) != VERSION) {
+            prefs.edit().clear().putInt(VERSION_KEY, VERSION).apply();
+        }
     }
 
     @Override
@@ -58,7 +63,7 @@ final class MethodStore implements StrategyStore {
         if (desync == null) {
             editor.remove(key);
         } else {
-            if (prefs.getAll().size() >= MAX_ENTRIES) editor.clear();
+            if (prefs.getAll().size() >= MAX_ENTRIES) editor.clear().putInt(VERSION_KEY, VERSION);
             editor.putString(key, desync.name());
         }
         editor.apply();

@@ -66,7 +66,7 @@ final class TelegramBridge {
     private static final long PAUSE_MS = 15_000;
     private static final long MAX_PAUSE_MS = 2 * 60_000;
     /** Сбои, случившиеся почти сразу друг за другом, — это один сбой: пропала связь. */
-    private static final long SAME_FAILURE_MS = 2_000;
+    private static final long SAME_FAILURE_MS = 250;
     /** Пауза после безуспешного поиска; с каждым разом вдвое больше. */
     private static final long RETRY_MS = 5_000;
     private static final long MAX_RETRY_MS = 30_000;
@@ -997,13 +997,7 @@ final class TelegramBridge {
     }
 
     /** Передано столько, что заморозка соединения не коснулась. */
-    synchronized void proved(Route route, TelegramLink link) {
-        if (route.network == network) {
-            solid.add(route.name());
-            for (Search s : searches.values()) {
-                if (s.found != null && s.found.name().equals(route.name())) s.foundAt = 0;
-            }
-        }
+    void proved(Route route, TelegramLink link) {
         String site = route.kind.site;
         if (site != null && strategies.startFor(site) == link.method) {
             strategies.proved(site, link.method);

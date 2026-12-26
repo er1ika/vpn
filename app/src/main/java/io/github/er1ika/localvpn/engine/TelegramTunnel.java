@@ -62,7 +62,7 @@ final class TelegramTunnel {
                     bridge.unreachable(route);
                 } catch (IOException e) {
                     // Путь оборвался. Если ответа ещё не было, пробуем снова.
-                    if (!answered) bridge.failed(route, 2);
+                    bridge.failed(route, 2);
                 }
                 failed = route;
             }
@@ -152,7 +152,7 @@ final class TelegramTunnel {
             boolean sent = link.flush(); // после чтения: на «пинг» сервера нужно ответить сразу
             long wait = 0; // без ограничения
             boolean waitsForServer = !toApp.hasRemaining();
-            if (received < PROVED_BYTES && waitsForServer && link.incomplete()) {
+            if (waitsForServer && link.incomplete()) {
                 wait = lastData + CUT_TIMEOUT_MS - VpnEngine.now();
                 if (wait <= 0) {
                     bridge.frozen(route, link);
