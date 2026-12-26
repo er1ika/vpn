@@ -47,6 +47,26 @@ public class Ipv6Test {
 
         byte[] reply = Packets.tcp(Packets.readInt(p, 16), 443, Packets.readInt(p, 12), 40000,
                 7, 8, Packets.ACK, 100, new byte[0], new byte[] {1, 2, 3}, 0, 3);
+        // Чужой пакет без SYN с прежнего адреса телефона не должен сбить адрес других соединений.
+        byte[] oldClient = address("2a00:1fa0:1::2");
+        byte[] oldServer = address("2606:4700::6810:1");
+        byte[] stale = new byte[64];
+        stale[0] = 0x60;
+        Packets.writeShort(stale, 4, 24);
+        stale[6] = Packets.PROTO_TCP;
+        System.arraycopy(oldClient, 0, stale, 8, 16);
+        System.arraycopy(oldServer, 0, stale, 24, 16);
+        Packets.writeShort(stale, 40, 40001);
+        Packets.writeShort(stale, 42, 443);
+        stale[52] = 0x60;
+        stale[53] = Packets.ACK;
+        assertEquals(44, ipv6.toIpv4(stale, 64));
+        byte[] staleRst = ipv6.fromIpv4(Packets.tcp(Packets.readInt(stale, 16), 443,
+                Packets.readInt(stale, 12), 40001, 0, 1, Packets.RST, 0, new byte[0],
+                new byte[0], 0, 0));
+        assertArrayEquals(oldServer, Arrays.copyOfRange(staleRst, 8, 24));
+        assertArrayEquals(oldClient, Arrays.copyOfRange(staleRst, 24, 40));
+
         byte[] back = ipv6.fromIpv4(reply);
         assertEquals(63, back.length);
         assertArrayEquals(server, Arrays.copyOfRange(back, 8, 24));
@@ -62,6 +82,11 @@ public class Ipv6Test {
         p[0] = 0x60;
         p[6] = Packets.PROTO_UDP;
         assertEquals(0, new Ipv6().toIpv4(p, 100));
+        byte[] reject = Ipv6.unreachable(p, 100);
+        assertEquals(58, reject[6]);
+        assertEquals(1, reject[40]);
+        assertEquals(4, reject[41]);
+        assertEquals(0, Packets.transportChecksum(reject, 40, 32));
         p[6] = Packets.PROTO_TCP;
         assertEquals(0, new Ipv6().toIpv4(p, 45));
         Packets.writeShort(p, 4, 90);
