@@ -39,7 +39,8 @@ final class Ipv6 {
 
     /** Ответ «порт закрыт» (ICMPv6) на пакет UDP, чтобы приложение не ждало по IPv6 напрасно. */
     static byte[] unreachable(byte[] p, int length) {
-        if (length < HEADER + Packets.UDP_HEADER || p[6] != Packets.PROTO_UDP || p[24] == -1) {
+        if (length < HEADER + Packets.UDP_HEADER || p[6] != Packets.PROTO_UDP || p[24] == -1
+                || Packets.readShort(p, HEADER + 2) == 53) {
             return null;
         }
         int quoted = Math.min(length, HEADER + 64);
@@ -59,20 +60,24 @@ final class Ipv6 {
 
     /** Переписывает пакет на месте. Возвращает новую длину или 0, если пакет не для нас. */
     int toIpv4(byte[] p, int length) {
-        if (length < HEADER + Packets.TCP_HEADER || p[6] != Packets.PROTO_TCP) return 0;
+        int protocol = p[6] & 0xff;
+        boolean tcp = protocol == Packets.PROTO_TCP && length >= HEADER + Packets.TCP_HEADER;
+        boolean dns = protocol == Packets.PROTO_UDP && length >= HEADER + Packets.UDP_HEADER
+                && Packets.readShort(p, HEADER + 2) == 53;
+        if (!tcp && !dns) return 0;
         int segment = Packets.readShort(p, 4);
         if (HEADER + segment > length) return 0;
-        int datacenter = datacenter(p, 24);
+        int datacenter = tcp ? datacenter(p, 24) : 0;
         int server = datacenter == 0 ? REFUSED : Telegram.mainAddress(datacenter);
         int port = Packets.readShort(p, HEADER);
-        if ((p[HEADER + 13] & Packets.SYN) != 0 || !addresses.containsKey(port)) {
+        if (!tcp || (p[HEADER + 13] & Packets.SYN) != 0 || !addresses.containsKey(port)) {
             addresses.put(port, Arrays.copyOfRange(p, 8, 40));
         }
         int total = segment + Packets.IP_HEADER;
         System.arraycopy(p, HEADER, p, Packets.IP_HEADER, segment);
         Arrays.fill(p, 0, Packets.IP_HEADER, (byte) 0);
         p[0] = 0x45;
-        p[9] = Packets.PROTO_TCP;
+        p[9] = (byte) protocol;
         Packets.writeShort(p, 2, total);
         Packets.writeInt(p, 12, CLIENT);
         Packets.writeInt(p, 16, server);
@@ -84,17 +89,20 @@ final class Ipv6 {
         if (p[0] >>> 4 != 4 || Packets.readInt(p, 16) != CLIENT) return p;
         byte[] pair = addresses.get(Packets.readShort(p, Packets.IP_HEADER + 2));
         if (pair == null) return p;
+        int protocol = p[9] & 0xff;
         int segment = p.length - Packets.IP_HEADER;
         byte[] r = new byte[p.length + SHIFT];
         r[0] = 0x60;
         Packets.writeShort(r, 4, segment);
-        r[6] = Packets.PROTO_TCP;
+        r[6] = (byte) protocol;
         r[7] = 64;
         System.arraycopy(pair, 16, r, 8, 16);
         System.arraycopy(pair, 0, r, 24, 16);
         System.arraycopy(p, Packets.IP_HEADER, r, HEADER, segment);
-        Packets.writeShort(r, HEADER + 16, 0);
-        Packets.writeShort(r, HEADER + 16, Packets.transportChecksum(r, HEADER, 32));
+        int sumAt = HEADER + (protocol == Packets.PROTO_UDP ? 6 : 16);
+        Packets.writeShort(r, sumAt, 0);
+        int sum = Packets.transportChecksum(r, HEADER, 32);
+        Packets.writeShort(r, sumAt, protocol == Packets.PROTO_UDP && sum == 0 ? 0xffff : sum);
         return r;
     }
 }

@@ -183,8 +183,6 @@ public final class LocalVpnService extends VpnService {
                 .setSession(getString(R.string.app_name))
                 .setMtu(EngineConfig.MTU)
                 .addAddress(EngineConfig.TUN_ADDRESS, 30)
-                // По этому адресу из RFC 7335 Telegram понимает, что стоит пробовать и IPv6.
-                .addAddress("192.0.0.4", 32)
                 .addDnsServer(EngineConfig.DNS_ADDRESS)
                 .addRoute(EngineConfig.DNS_ADDRESS, 32)
                 .setConfigureIntent(openApp());

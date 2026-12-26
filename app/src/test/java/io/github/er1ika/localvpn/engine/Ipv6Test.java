@@ -77,7 +77,7 @@ public class Ipv6Test {
     }
 
     @Test
-    public void ignoresShortAndForeignPackets() {
+    public void ignoresShortAndForeignPackets() throws Exception {
         byte[] p = new byte[100];
         p[0] = 0x60;
         p[6] = Packets.PROTO_UDP;
@@ -87,6 +87,22 @@ public class Ipv6Test {
         assertEquals(1, reject[40]);
         assertEquals(4, reject[41]);
         assertEquals(0, Packets.transportChecksum(reject, 40, 32));
+        byte[] dns = new byte[60];
+        dns[0] = 0x60;
+        Packets.writeShort(dns, 4, 20);
+        dns[6] = Packets.PROTO_UDP;
+        System.arraycopy(address("fd6c:7670:6e::1"), 0, dns, 8, 16);
+        System.arraycopy(address("2001:4860:4860::8888"), 0, dns, 24, 16);
+        Packets.writeShort(dns, 40, 50000);
+        Packets.writeShort(dns, 42, 53);
+        Packets.writeShort(dns, 44, 20);
+        assertEquals(null, Ipv6.unreachable(dns, 60));
+        Ipv6 ipv6 = new Ipv6();
+        assertEquals(40, ipv6.toIpv4(dns, 60));
+        byte[] dnsReply = ipv6.fromIpv4(Packets.udp(Packets.readInt(dns, 16), 53,
+                Packets.readInt(dns, 12), 50000, new byte[] {1, 2, 3, 4}, 4));
+        assertEquals(Packets.PROTO_UDP, dnsReply[6]);
+        assertEquals(0, Packets.transportChecksum(dnsReply, 40, 32));
         p[6] = Packets.PROTO_TCP;
         assertEquals(0, new Ipv6().toIpv4(p, 45));
         Packets.writeShort(p, 4, 90);

@@ -276,7 +276,7 @@ public final class CheckActivity extends Activity {
                         : getString(R.string.check_ok, name);
                 if (result == Result.BUSY) text += ' ' + getString(R.string.check_busy);
                 conclude(service, text, R.color.accent, true);
-                remember(service, method);
+                if (result == Result.OK) remember(service, method);
             }
         });
     }

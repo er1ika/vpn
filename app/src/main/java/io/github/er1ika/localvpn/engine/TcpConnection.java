@@ -560,7 +560,12 @@ final class TcpConnection implements VpnEngine.Selectable {
     }
 
     private void serverFailed(long now) {
-        if (!tryNextStrategy(now)) reset();
+        if (tryNextStrategy(now)) return;
+        if (records != null && records.incomplete()) {
+            engine.addresses.stalled(helloInfo.host, key.serverIp, strategyIndex, 2);
+            records = null;
+        }
+        reset();
     }
 
     // ---- События сокета ----
@@ -598,6 +603,10 @@ final class TcpConnection implements VpnEngine.Selectable {
             boolean rejected = n < 0 || buffer[0] == TLS_ALERT;
             if (!gotResponse && rejected && tryNextStrategy(now)) return;
             if (n < 0) {
+                if (records != null && records.incomplete()) {
+                    engine.addresses.stalled(helloInfo.host, key.serverIp, strategyIndex, 2);
+                    records = null;
+                }
                 serverFinished = true;
                 send(Packets.FIN | Packets.ACK, NO_BYTES, NO_BYTES, 0, 0, now);
                 return;
@@ -652,8 +661,10 @@ final class TcpConnection implements VpnEngine.Selectable {
         } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
                 && watchedBytes <= SILENCE_MAX_BYTES) {
             if (now < requestAt + SILENCE_TIMEOUT_MS) return requestAt + SILENCE_TIMEOUT_MS;
-            engine.addresses.stalled(helloInfo.host, key.serverIp, strategyIndex, 1);
+            boolean rejected = engine.addresses.stalled(helloInfo.host, key.serverIp,
+                    strategyIndex, 1);
             records = null;
+            if (rejected) reset();
         }
         return Long.MAX_VALUE;
     }
