@@ -31,6 +31,8 @@ final class Ipv6 {
             if ((next & 0xfff0) == 0xf000) number = next & 0xf;
         } else if (network == 0x2a0af280 && next >>> 16 == 0x0203) {
             return Telegram.MEDIA_DATACENTER;
+        } else if (network == 0x0064ff9b && next == 0 && Packets.readInt(p, off + 8) == 0) {
+            return Telegram.datacenter(Packets.readInt(p, off + 12));
         }
         if (number < 1 || number > 5) return 0;
         int last = Packets.readShort(p, off + 14);

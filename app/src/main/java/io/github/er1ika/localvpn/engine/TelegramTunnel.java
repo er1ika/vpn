@@ -113,7 +113,6 @@ final class TelegramTunnel {
         byte[] start = replay.toByteArray();
         link.queue(start, 0, start.length);
         ByteBuffer toApp = ByteBuffer.allocate(0);
-        ByteArrayOutputStream firstBytes = new ByteArrayOutputStream();
         long received = 0;
         long started = VpnEngine.now();
         long lastData = started;
@@ -122,29 +121,19 @@ final class TelegramTunnel {
             if (toApp.hasRemaining()) app.write(toApp);
             if (!toApp.hasRemaining()) {
                 byte[] data = link.receive();
-                if (data == null) return received >= 12;
+                if (data == null) return received > 0;
                 if (data.length > 0) {
-                    boolean wasUnanswered = received < 12;
-                    received += data.length;
-                    lastData = VpnEngine.now();
-                    if (received < 12) {
-                        firstBytes.write(data, 0, data.length);
-                        continue;
-                    }
-                    if (wasUnanswered) {
+                    if (received == 0) {
                         answered = true;
                         bridge.stats.answered(VpnEngine.now() - begun);
                         replay = null;
                         bridge.answered(route);
-                        if (firstBytes.size() > 0) {
-                            firstBytes.write(data, 0, data.length);
-                            data = firstBytes.toByteArray();
-                            firstBytes.reset();
-                        }
                     }
-                    if (received - data.length < PROVED_BYTES && received >= PROVED_BYTES) {
+                    if (received < PROVED_BYTES && received + data.length >= PROVED_BYTES) {
                         bridge.proved(route, link);
                     }
+                    received += data.length;
+                    lastData = VpnEngine.now();
                     toApp = ByteBuffer.wrap(data);
                     continue;
                 }
@@ -162,7 +151,7 @@ final class TelegramTunnel {
             } else if (waitsForServer && received < PROVED_BYTES) {
                 wait = CUT_TIMEOUT_MS;
             }
-            if (received < 12 && replay != null && replay.size() <= LARGE_UPLOAD) {
+            if (received == 0 && replay != null && replay.size() <= LARGE_UPLOAD) {
                 long left = started + FIRST_ANSWER_MS - VpnEngine.now();
                 if (left <= 0) return false;
                 wait = wait == 0 ? left : Math.min(wait, left);

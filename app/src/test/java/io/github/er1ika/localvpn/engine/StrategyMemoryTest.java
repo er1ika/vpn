@@ -32,7 +32,7 @@ public class StrategyMemoryTest {
         assertEquals(0, memory.startFor("notyoutube.com"));
         assertEquals("example.org", StrategyMemory.siteOf("a.b.example.org"));
         assertEquals("localhost", StrategyMemory.siteOf("localhost"));
-        assertEquals(Desync.URGENT_RECORD, Desync.AUTO_ORDER[0]);
+        assertEquals(Desync.TLS_RECORD, Desync.AUTO_ORDER[0]);
     }
 
     @Test

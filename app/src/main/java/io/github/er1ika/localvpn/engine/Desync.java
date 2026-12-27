@@ -41,12 +41,12 @@ public enum Desync {
     MIXED_DISORDER;
 
     /**
-     * Порядок перебора в автоматическом режиме: сначала быстрые способы без потери пакетов, которые
-     * сразу обходят и обычную блокировку по имени, и заморозку потока после 16 КБ.
+     * Порядок перебора в автоматическом режиме: от самых надёжных способов с делением TLS-записей,
+     * обходящих заморозку после 16 КБ, к подделкам и способам со срочным байтом.
      */
     static final Desync[] AUTO_ORDER = {
-        URGENT_RECORD, TLS_RECORD, DISORDER, URGENT_PIECES, LATE_URGENT, FAKE, FAKE_LOCAL,
-        MULTI_DISORDER, MIXED_DISORDER, FAKE_FAR, URGENT, SPLIT, NONE
+        TLS_RECORD, DISORDER, FAKE, FAKE_LOCAL, LATE_URGENT, MULTI_DISORDER, MIXED_DISORDER,
+        URGENT_RECORD, URGENT_PIECES, FAKE_FAR, URGENT, SPLIT, NONE
     };
 
     /** Где резать имя, считая от его начала. Числа — из способов, проверенных пользователями ByeDPI. */
@@ -142,8 +142,7 @@ public enum Desync {
             add(steps, all, middle, all.length, 0);
         } else if (this == URGENT_RECORD || this == LATE_URGENT) {
             steps.add(new Step(Arrays.copyOf(all, 1), this == LATE_URGENT ? 1 : 0, null, true));
-            add(steps, all, 1, middle, 0);
-            add(steps, all, middle, all.length, 0);
+            add(steps, all, 1, all.length, 0);
         } else if (this == URGENT_PIECES || this == MIXED_DISORDER) {
             boolean mixed = this == MIXED_DISORDER;
             steps.add(new Step(Arrays.copyOf(all, 1), mixed ? 1 : 0, null, !mixed));

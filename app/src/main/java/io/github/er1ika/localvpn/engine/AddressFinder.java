@@ -43,7 +43,7 @@ public final class AddressFinder implements DnsResolver {
     private static final String[] YOUTUBE_DOMAINS = {
         "youtube.com", "ytimg.com", "ggpht.com", "youtu.be", "youtube-nocookie.com",
         "youtubekids.com", "youtubei.googleapis.com", "youtube.googleapis.com",
-        "jnn-pa.googleapis.com", "yt3.googleusercontent.com", "redirector.googlevideo.com",
+        "jnn-pa.googleapis.com", "yt3.googleusercontent.com",
     };
     /** Их отдаёт любой из адресов Cloudflare, выделенных Discord. Серверы звонков сюда не входят. */
     private static final String[] DISCORD_DOMAINS = {
@@ -93,13 +93,13 @@ public final class AddressFinder implements DnsResolver {
             "162.159.137.232", "162.159.138.232"});
     }
 
-    private static final int CONNECT_TIMEOUT_MS = 1_000;
-    private static final long SEARCH_TIMEOUT_MS = 3_500;
+    private static final int CONNECT_TIMEOUT_MS = 1_500;
+    private static final long SEARCH_TIMEOUT_MS = 4_000;
     private static final long REMEMBER_MS = 5 * 60_000;
     private static final long REMEMBER_FAILURE_MS = 60_000;
     private static final long AVOID_MS = 10 * 60_000;
     /** Сколько после первого ответившего адреса ждать остальные. */
-    private static final long GRACE_MS = 50;
+    private static final long GRACE_MS = 80;
     private static final int ANSWER_TTL_SECONDS = 300;
 
     /** Результат проверки и время, до которого ему можно верить. */
@@ -225,9 +225,10 @@ public final class AddressFinder implements DnsResolver {
             if (known != null && known.fresh()) return known.value;
             List<byte[]> spare = new ArrayList<>();
             for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
-            // Сначала проверяем заранее известные запасные адреса: это занимает ~50 мс вместо 4 с.
-            byte[] address = first(reachable(spare));
-            if (address == null) address = first(reachable(worldwide(source)));
+            // Эти серверы известны заранее, и спрашивать о них весь мир обычно незачем.
+            boolean spareFirst = source.equals(YOUTUBE) || source.equals(DISCORD);
+            byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
+            if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
             boolean success = address != null;
             found.put(source, new Checked<>(success ? address : new byte[0],
                     success ? REMEMBER_MS : REMEMBER_FAILURE_MS));

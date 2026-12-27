@@ -22,6 +22,7 @@ public class Ipv6Test {
         assertEquals(-4, Ipv6.datacenter(address("2001:67c:4e8:f004::d"), 0));
         assertEquals(5, Ipv6.datacenter(address("2001:b28:f23f:f005::a"), 0));
         assertEquals(203, Ipv6.datacenter(address("2a0a:f280:203:a:5000::100"), 0));
+        assertEquals(2, Ipv6.datacenter(address("64:ff9b::149.154.167.50"), 0));
         assertEquals(0, Ipv6.datacenter(address("2606:4700::6810:1"), 0));
         assertEquals(0, Ipv6.datacenter(address("2001:67c:4e8:f009::a"), 0));
     }

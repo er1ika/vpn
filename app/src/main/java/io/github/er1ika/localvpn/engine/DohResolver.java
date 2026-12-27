@@ -27,7 +27,7 @@ public final class DohResolver implements DnsResolver {
      * Сколько ждать один сервер, прежде чем спросить параллельно следующий. Провайдеры часто
      * блокируют часть серверов, и ждать полный тайм-аут на каждом было бы слишком долго.
      */
-    private static final long HEDGE_MS = 300;
+    private static final long HEDGE_MS = 800;
     private static final long DEADLINE_MS = 9_000;
 
     private final long deadlineMs;
