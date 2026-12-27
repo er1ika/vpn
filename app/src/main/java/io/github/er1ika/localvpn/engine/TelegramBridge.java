@@ -144,10 +144,10 @@ final class TelegramBridge {
         /** Веб-вход самого Telegram. */
         WEB("telegram.org"),
         /** То же, но в ClientHello стоит {@link #FRONT}. */
-        WEB_FRONT(FRONT),
+        WEB_FRONT(null),
         /** Запасной домен без TLS: имена этих доменов в TLS местами блокируют, а местами — порт 80. */
-        SPARE_HTTP("http.telegram"),
-        SPARE_TLS("cloudflare.telegram"),
+        SPARE_HTTP(null),
+        SPARE_TLS("cloudflare.com"),
         DIRECT(null);
 
         /** Имя, под которым запоминается способ маскировки. */
@@ -620,7 +620,7 @@ final class TelegramBridge {
             enough = solid.contains(route.name());
         }
         int attempts = route.kind == Kind.WEB ? Desync.AUTO_ORDER.length
-                : route.kind == Kind.DIRECT ? 1 : route.kind == Kind.SPARE_TLS ? 4 : 2;
+                : route.kind == Kind.DIRECT ? 1 : route.kind == Kind.SPARE_TLS ? 6 : 2;
         int method = site == null ? 0 : strategies.startFor(site);
         int weak = -1; // способ, с которым соединение отвечает, но обрывается
         boolean[] weakMethods = new boolean[Desync.AUTO_ORDER.length];

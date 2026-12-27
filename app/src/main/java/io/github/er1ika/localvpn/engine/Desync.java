@@ -41,14 +41,12 @@ public enum Desync {
     MIXED_DISORDER;
 
     /**
-     * Порядок перебора в автоматическом режиме: от самого совместимого к самому агрессивному.
-     * {@link #LATE_URGENT} пользователи ByeDPI хвалят на T2 и Мегафоне, {@link #URGENT_RECORD} и
-     * {@link #URGENT_PIECES} — на Билайне и МТС. Подделки стоят дальше: если сервер ближе, чем
-     * рассчитано, подделка до него дойдёт. {@link #NONE} нужен там, где пропускают только понятное.
+     * Порядок перебора в автоматическом режиме: от самых надёжных способов с делением TLS-записей,
+     * обходящих заморозку после 16 КБ, к подделкам и способам со срочным байтом.
      */
     static final Desync[] AUTO_ORDER = {
-        SPLIT, TLS_RECORD, DISORDER, LATE_URGENT, FAKE, URGENT_RECORD, URGENT_PIECES, FAKE_LOCAL,
-        MIXED_DISORDER, MULTI_DISORDER, FAKE_FAR, URGENT, NONE
+        TLS_RECORD, DISORDER, FAKE, FAKE_LOCAL, LATE_URGENT, MULTI_DISORDER, MIXED_DISORDER,
+        URGENT_RECORD, URGENT_PIECES, FAKE_FAR, URGENT, SPLIT, NONE
     };
 
     /** Где резать имя, считая от его начала. Числа — из способов, проверенных пользователями ByeDPI. */
@@ -89,6 +87,10 @@ public enum Desync {
     boolean risky() {
         return fakeHost != null || this == URGENT || this == URGENT_RECORD || this == LATE_URGENT
                 || this == URGENT_PIECES;
+    }
+
+    boolean isFake() {
+        return fakeHost != null;
     }
 
     /** Как отправить поток b, в начале которого лежит разобранный ClientHello. */

@@ -41,8 +41,8 @@ public final class SiteProbe {
     private static final long CONNECT_TIMEOUT_MS = 5_000;
     private static final long ANSWER_TIMEOUT_MS = 4_000;
     private static final long CUT_TIMEOUT_MS = 5_000;
-    /** Больше, чем фильтр пропускает до заморозки. */
-    private static final int ENOUGH_BYTES = 100_000;
+    /** Больше, чем фильтр пропускает до заморозки (16 КБ). */
+    private static final int ENOUGH_BYTES = 32_768;
     static final String AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36";
 
@@ -66,11 +66,15 @@ public final class SiteProbe {
             return Result.NO_DNS;
         }
         if (addresses.isEmpty()) return Result.NO_DNS;
-        try (SocketChannel channel = SocketChannel.open(); Selector selector = Selector.open()) {
-            return load(channel, selector, addresses.get(0), host, path, desync, control);
-        } catch (IOException e) {
-            return Result.NO_CONNECTION;
+        int limit = Math.min(addresses.size(), 3);
+        for (int i = 0; i < limit; i++) {
+            try (SocketChannel channel = SocketChannel.open(); Selector selector = Selector.open()) {
+                Result r = load(channel, selector, addresses.get(i), host, path, desync, control);
+                if (r != Result.NO_CONNECTION) return r;
+            } catch (IOException ignored) {
+            }
         }
+        return Result.NO_CONNECTION;
     }
 
     private static Result load(SocketChannel channel, Selector selector, byte[] address, String host,

@@ -32,6 +32,16 @@ public class StrategyMemoryTest {
         assertEquals(0, memory.startFor("notyoutube.com"));
         assertEquals("example.org", StrategyMemory.siteOf("a.b.example.org"));
         assertEquals("localhost", StrategyMemory.siteOf("localhost"));
+        assertEquals(Desync.TLS_RECORD, Desync.AUTO_ORDER[0]);
+    }
+
+    @Test
+    public void blockedServicesShareProvenFallback() {
+        memory.failed("www.youtube.com", 0);
+        memory.worked("www.youtube.com", 2);
+        assertEquals(2, memory.startFor("discord.com"));
+        assertEquals(2, memory.startFor("www.instagram.com"));
+        assertEquals(2, memory.startFor("kws2.web.telegram.org"));
     }
 
     @Test

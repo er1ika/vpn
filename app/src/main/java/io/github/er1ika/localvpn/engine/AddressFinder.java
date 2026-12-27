@@ -88,8 +88,9 @@ public final class AddressFinder implements DnsResolver {
         KNOWN.put(YOUTUBE, new String[] {"142.251.154.13", "142.251.147.6", "142.251.156.119",
             "142.251.150.4", "142.251.152.13", "142.251.145.6", "142.251.151.119", "172.217.113.4",
             "172.217.116.4", "172.217.119.4", "192.178.40.6", "192.178.41.6"});
-        KNOWN.put(DISCORD, new String[] {"162.159.128.233", "162.159.135.232", "162.159.137.232",
-            "162.159.138.232"});
+        KNOWN.put(DISCORD, new String[] {"162.159.128.233", "162.159.129.233", "162.159.130.233",
+            "162.159.133.234", "162.159.134.234", "162.159.135.232", "162.159.136.232",
+            "162.159.137.232", "162.159.138.232"});
     }
 
     private static final int CONNECT_TIMEOUT_MS = 1_500;
@@ -124,6 +125,7 @@ public final class AddressFinder implements DnsResolver {
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
+    private final Map<String, Object> locks = new ConcurrentHashMap<>();
     private final ExecutorService workers = Executors.newCachedThreadPool(
             task -> Threads.create(task, "address"));
 
@@ -216,20 +218,22 @@ public final class AddressFinder implements DnsResolver {
         return host.endsWith(".fbcdn.net") ? FACEBOOK_MEDIA : host;
     }
 
-    /** Ищет одновременно только один поток: остальным нужен тот же ответ. */
-    private synchronized byte[] findOther(String source) {
-        Checked<byte[]> known = found.get(source);
-        if (known != null && known.fresh()) return known.value;
-        List<byte[]> spare = new ArrayList<>();
-        for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
-        // Эти серверы известны заранее, и спрашивать о них весь мир обычно незачем.
-        boolean spareFirst = source.equals(YOUTUBE) || source.equals(DISCORD);
-        byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
-        if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
-        boolean success = address != null;
-        found.put(source, new Checked<>(success ? address : new byte[0],
-                success ? REMEMBER_MS : REMEMBER_FAILURE_MS));
-        return success ? address : new byte[0];
+    /** Ищет одновременно только один поток на каждый сервис: остальным нужен тот же ответ. */
+    private byte[] findOther(String source) {
+        synchronized (locks.computeIfAbsent(source, k -> new Object())) {
+            Checked<byte[]> known = found.get(source);
+            if (known != null && known.fresh()) return known.value;
+            List<byte[]> spare = new ArrayList<>();
+            for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
+            // Эти серверы известны заранее, и спрашивать о них весь мир обычно незачем.
+            boolean spareFirst = source.equals(YOUTUBE) || source.equals(DISCORD);
+            byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
+            if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
+            boolean success = address != null;
+            found.put(source, new Checked<>(success ? address : new byte[0],
+                    success ? REMEMBER_MS : REMEMBER_FAILURE_MS));
+            return success ? address : new byte[0];
+        }
     }
 
     /** Адреса, которые DNS выдаёт в разных странах. */

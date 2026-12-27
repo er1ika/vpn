@@ -11,9 +11,11 @@ import io.github.er1ika.localvpn.engine.SocketControl;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.net.StandardSocketOptions;
+import java.nio.channels.DatagramChannel;
 import java.nio.channels.SocketChannel;
 
 final class AndroidSocket implements SocketControl {
@@ -36,6 +38,25 @@ final class AndroidSocket implements SocketControl {
     public void setTtl(SocketChannel channel, int ttl) throws IOException {
         withDescriptor(channel, descriptor ->
                 Os.setsockoptInt(descriptor, OsConstants.IPPROTO_IP, OsConstants.IP_TTL, ttl));
+    }
+
+    @Override
+    public void setUdpTtl(DatagramChannel channel, int ttl) throws IOException {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                try (ParcelFileDescriptor copy =
+                        ParcelFileDescriptor.fromDatagramSocket(channel.socket())) {
+                    Os.setsockoptInt(copy.getFileDescriptor(), OsConstants.IPPROTO_IP,
+                            OsConstants.IP_TTL, ttl);
+                }
+            } else {
+                FileDescriptor fd = (FileDescriptor) DatagramSocket.class
+                        .getMethod("getFileDescriptor$").invoke(channel.socket());
+                Os.setsockoptInt(fd, OsConstants.IPPROTO_IP, OsConstants.IP_TTL, ttl);
+            }
+        } catch (ErrnoException | ReflectiveOperationException | RuntimeException e) {
+            throw new IOException(e);
+        }
     }
 
     @Override

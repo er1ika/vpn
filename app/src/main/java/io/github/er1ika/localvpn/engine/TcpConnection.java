@@ -515,7 +515,7 @@ final class TcpConnection implements VpnEngine.Selectable {
     /** Ждём дольше там, где сеть медленнее. */
     private long responseTimeout() {
         return Math.max(MIN_RESPONSE_TIMEOUT_MS,
-                Math.min(MAX_RESPONSE_TIMEOUT_MS, 4 * connectTime + 800));
+                Math.min(MAX_RESPONSE_TIMEOUT_MS, 4 * connectTime + 1_000));
     }
 
     private void closeSender() {
@@ -630,12 +630,14 @@ final class TcpConnection implements VpnEngine.Selectable {
         records.accept(data, n);
         watchedBytes += n;
         lastServerData = now;
-        requestAt = 0;
         if (watchedBytes >= WATCHED_BYTES) {
             engine.addresses.proved(helloInfo.host, key.serverIp, strategyIndex);
             records = null;
         } else if (records.incomplete()) {
             engine.wakeAt(now + CUT_TIMEOUT_MS);
+        } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
+                && watchedBytes <= SILENCE_MAX_BYTES) {
+            engine.wakeAt(now + SILENCE_TIMEOUT_MS);
         }
     }
 
@@ -651,9 +653,12 @@ final class TcpConnection implements VpnEngine.Selectable {
             if (rejected) reset();
         } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
                 && watchedBytes <= SILENCE_MAX_BYTES) {
-            if (now < requestAt + SILENCE_TIMEOUT_MS) return requestAt + SILENCE_TIMEOUT_MS;
-            engine.addresses.stalled(helloInfo.host, key.serverIp, strategyIndex, 1);
+            long since = Math.max(requestAt, lastServerData);
+            if (now < since + SILENCE_TIMEOUT_MS) return since + SILENCE_TIMEOUT_MS;
+            boolean rejected = engine.addresses.stalled(helloInfo.host, key.serverIp,
+                    strategyIndex, 1);
             records = null;
+            if (rejected) reset();
         }
         return Long.MAX_VALUE;
     }
