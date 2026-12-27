@@ -79,6 +79,7 @@ public final class CheckActivity extends Activity {
     private final List<Thread> running = new ArrayList<>();
     private String conditions = "";
     private Map<String, Desync> known = Collections.emptyMap();
+    private volatile Desync working;
     private TextView live;
     private Settings settings;
     private MethodStore store;
@@ -185,12 +186,17 @@ public final class CheckActivity extends Activity {
         if (methods.remove(remembered)) methods.add(0, remembered); // обычно хватает его одного
         Result best = Result.NO_ANSWER;
         for (int i = 0; i < methods.size() && !Thread.currentThread().isInterrupted(); i++) {
+            Desync found = working;
+            if (found != null && methods.subList(i, methods.size()).remove(found)) {
+                methods.add(i, found);
+            }
             Desync method = methods.get(i);
             if (i > 0) SystemClock.sleep(PAUSE_MS);
             String progress = getString(R.string.check_progress, i + 1, methods.size());
             runOnUiThread(() -> show(service, progress, R.color.text_secondary));
             Result result = checkPages(service, method, resolver, control);
             if (result == Result.OK || result == Result.BUSY) {
+                if (result == Result.OK && method != Desync.NONE) working = method;
                 finished(service, method, result);
                 return;
             }

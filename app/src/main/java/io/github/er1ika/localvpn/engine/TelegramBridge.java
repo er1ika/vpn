@@ -294,6 +294,8 @@ final class TelegramBridge {
     private final Map<String, Long> failedAt = new HashMap<>();
     /** Пути, выдержавшие проверку объёмом: у датацентров с общим входом второй раз она не нужна. */
     private final java.util.Set<String> solid = new java.util.HashSet<>();
+    /** Пути, на которых уже ответили настоящие соединения приложения. */
+    private final java.util.Set<String> realWorked = new java.util.HashSet<>();
     /** Запасной путь, который ответил последним. */
     private Route bestSpare;
     /** Ключ — датацентр, как в {@link Target}. */
@@ -346,6 +348,7 @@ final class TelegramBridge {
         searches.clear();
         paused.clear();
         solid.clear();
+        realWorked.clear();
         strikes.clear();
         failures.clear();
         failedAt.clear();
@@ -811,9 +814,27 @@ final class TelegramBridge {
     private TelegramLink open(Route route, Target target) throws IOException {
         String site = route.kind.site;
         int method = site == null ? 0 : strategies.startFor(site);
-        TelegramLink link = open(route, target, method);
-        if (site != null) strategies.worked(site, method);
-        return link;
+        try {
+            TelegramLink link = open(route, target, method);
+            if (site != null) strategies.worked(site, method);
+            return link;
+        } catch (IOException first) {
+            if (route.domain == null) throw first;
+            int tried = 0;
+            for (String other : spareDomains) {
+                if (other.equals(route.domain)) continue;
+                Route spare = new Route(route.kind, route.number, other, route.network);
+                if (isPaused(spare)) continue;
+                try {
+                    TelegramLink link = open(spare, target, method);
+                    if (site != null) strategies.worked(site, method);
+                    return link;
+                } catch (IOException ignored) {
+                    if (++tried >= 2) break;
+                }
+            }
+            throw first;
+        }
     }
 
     private TelegramLink open(Route route, Target target, int method) throws IOException {
@@ -949,6 +970,7 @@ final class TelegramBridge {
 
     synchronized void answered(Route route) {
         failures.remove(route.name());
+        realWorked.add(route.name());
     }
 
     /**
@@ -972,7 +994,9 @@ final class TelegramBridge {
         Long last = failedAt.get(route.name());
         if (last != null && now - last < SAME_FAILURE_MS) return;
         failedAt.put(route.name(), now);
-        if (failures.merge(route.name(), certainty, Integer::sum) < FAILURE_LIMIT) return;
+        boolean workedBefore = realWorked.contains(route.name());
+        int limit = workedBefore ? FAILURE_LIMIT * 2 : FAILURE_LIMIT;
+        if (failures.merge(route.name(), certainty, Integer::sum) < limit) return;
         failures.remove(route.name());
         solid.remove(route.name());
         boolean deceptive = false;
@@ -980,7 +1004,7 @@ final class TelegramBridge {
             if (s.found == null || !s.found.name().equals(route.name())) continue;
             deceptive |= s.running == null && now - s.foundAt < FRESH_MS;
         }
-        if (deceptive && reached) { // проба прошла, а соединения не работают
+        if (deceptive && reached && !workedBefore) { // проба прошла, а соединения не работают
             if (route.kind == Kind.WEB) {
                 strategies.failed(route.kind.site, strategies.startFor(route.kind.site));
             } else {

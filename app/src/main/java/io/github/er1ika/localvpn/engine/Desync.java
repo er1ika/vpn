@@ -45,8 +45,8 @@ public enum Desync {
      * обходящих заморозку после 16 КБ, к подделкам и способам со срочным байтом.
      */
     static final Desync[] AUTO_ORDER = {
-        TLS_RECORD, DISORDER, FAKE, FAKE_LOCAL, LATE_URGENT, MULTI_DISORDER, MIXED_DISORDER,
-        URGENT_RECORD, URGENT_PIECES, FAKE_FAR, URGENT, SPLIT, NONE
+        TLS_RECORD, DISORDER, FAKE, LATE_URGENT, FAKE_LOCAL, URGENT_RECORD, MULTI_DISORDER,
+        MIXED_DISORDER, URGENT_PIECES, FAKE_FAR, URGENT, SPLIT, NONE
     };
 
     /** Где резать имя, считая от его начала. Числа — из способов, проверенных пользователями ByeDPI. */
@@ -106,9 +106,6 @@ public enum Desync {
                 && this != MIXED_DISORDER;
         int at = hello.splitAt;
         if (this == URGENT_RECORD) at = Math.max(hello.nameAt + 1, hello.nameEnd - 5);
-        if (this == LATE_URGENT) {
-            at = Math.min(hello.nameAt + 25, ClientHello.recordLength(b, b.length) - 1);
-        }
         byte[][] parts = ClientHello.split(b, b.length, at, records);
         byte[] all = Arrays.copyOf(parts[0], parts[0].length + parts[1].length);
         System.arraycopy(parts[1], 0, all, parts[0].length, parts[1].length);
@@ -142,7 +139,8 @@ public enum Desync {
             add(steps, all, middle, all.length, 0);
         } else if (this == URGENT_RECORD || this == LATE_URGENT) {
             steps.add(new Step(Arrays.copyOf(all, 1), this == LATE_URGENT ? 1 : 0, null, true));
-            add(steps, all, 1, all.length, 0);
+            add(steps, all, 1, middle, 0);
+            add(steps, all, middle, all.length, 0);
         } else if (this == URGENT_PIECES || this == MIXED_DISORDER) {
             boolean mixed = this == MIXED_DISORDER;
             steps.add(new Step(Arrays.copyOf(all, 1), mixed ? 1 : 0, null, !mixed));

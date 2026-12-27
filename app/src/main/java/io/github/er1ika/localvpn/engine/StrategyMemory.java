@@ -43,6 +43,7 @@ final class StrategyMemory {
     private static final String VIDEO = "googlevideo.com";
     private static final int[] FAKES = {
         indexOf(Desync.FAKE_LOCAL), indexOf(Desync.FAKE), indexOf(Desync.FAKE_FAR),
+        indexOf(Desync.LATE_URGENT),
     };
 
     private static final class Choice {
@@ -110,9 +111,14 @@ final class StrategyMemory {
         for (Map.Entry<String, Desync> saved : store.load().entrySet()) {
             int index = indexOf(saved.getValue());
             if (index < 0) continue;
-            Choice e = choiceFor(saved.getKey());
-            e.index = index;
+            String site = saved.getKey();
+            Choice e = new Choice(index);
             e.saved = true;
+            if (index != firstFor(site)) {
+                e.worked = true;
+                e.fallback = true;
+            }
+            bySite.put(site, e);
         }
     }
 
@@ -126,7 +132,7 @@ final class StrategyMemory {
     }
 
     private static boolean isBlockedService(String site) {
-        if (site.equals(VIDEO) || site.equals("telegram.org")) return true;
+        if (site.equals(VIDEO) || site.equals("telegram.org") || Relays.covers(site)) return true;
         for (String[] service : SERVICES) {
             if (site.equals(service[0])) return true;
         }

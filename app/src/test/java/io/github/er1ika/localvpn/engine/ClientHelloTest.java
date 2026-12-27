@@ -83,23 +83,26 @@ public class ClientHelloTest {
         assertArrayEquals(new byte[] {9, 9, 9, 9, 9, 9, 9}, Arrays.copyOfRange(sent, p, sent.length));
     }
 
-    /** Каждый способ должен доставить серверу те же байты и нигде не показать имя целиком. Исключение —
-     * LATE_URGENT: он прячет не имя, а начало потока, которое приходит последним. */
+    /** Каждый способ должен доставить серверу те же байты и нигде не показать имя целиком. */
     @Test
     public void everyMethodKeepsMessageAndHidesHost() throws Exception {
-        byte[] hello = realHello("www.example.com");
-        ClientHello parsed = ClientHello.parse(hello, hello.length);
-        for (Desync desync : Desync.AUTO_ORDER) {
-            ByteArrayOutputStream sent = new ByteArrayOutputStream();
-            for (Desync.Step step : desync.plan(hello, parsed)) {
-                assertTrue(desync.name(), desync == Desync.NONE || desync == Desync.LATE_URGENT
-                        || !contains(step.data, "www.example.com"));
-                if (step.fake != null) assertEquals(step.data.length, step.fake.length);
-                sent.write(step.data);
+        for (String host : new String[] {
+            "www.example.com", "rr1---sn-gvnuxaxjvh-n8me.googlevideo.com"
+        }) {
+            String site = StrategyMemory.siteOf(host);
+            byte[] hello = realHello(host);
+            ClientHello parsed = ClientHello.parse(hello, hello.length);
+            for (Desync desync : Desync.AUTO_ORDER) {
+                ByteArrayOutputStream sent = new ByteArrayOutputStream();
+                for (Desync.Step step : desync.plan(hello, parsed)) {
+                    assertTrue(desync.name(), desync == Desync.NONE || !contains(step.data, site));
+                    if (step.fake != null) assertEquals(step.data.length, step.fake.length);
+                    sent.write(step.data);
+                }
+                byte[] stream = sent.toByteArray();
+                assertArrayEquals(desync.name(), Arrays.copyOfRange(hello, 5, hello.length),
+                        withoutRecords(stream));
             }
-            byte[] stream = sent.toByteArray();
-            assertArrayEquals(desync.name(), Arrays.copyOfRange(hello, 5, hello.length),
-                    withoutRecords(stream));
         }
     }
 

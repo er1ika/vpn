@@ -25,7 +25,10 @@ final class ClientHello {
         this.host = host;
         this.nameAt = nameAt;
         this.nameEnd = nameEnd;
-        splitAt = nameAt + (nameEnd - nameAt) / 2;
+        int dot = host.lastIndexOf('.');
+        int previous = dot < 0 ? -1 : host.lastIndexOf('.', dot - 1);
+        int domainStart = nameAt + previous + 1;
+        splitAt = domainStart + (nameEnd - domainStart) / 2;
     }
 
     /** Может ли поток, начинающийся с этих байтов, оказаться рукопожатием TLS. */
