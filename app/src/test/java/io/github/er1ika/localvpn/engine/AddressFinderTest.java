@@ -6,6 +6,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import org.junit.Test;
 
 public class AddressFinderTest {
@@ -18,6 +22,9 @@ public class AddressFinderTest {
         assertFalse(AddressFinder.covers("rr1---sn-abc.googlevideo.com"));
         assertFalse(AddressFinder.covers("maps.googleapis.com"));
         assertTrue(AddressFinder.covers("gateway.discord.gg"));
+        assertTrue(AddressFinder.covers("discord.gg"));
+        assertTrue(AddressFinder.covers("cdn.discordusercontent.com"));
+        assertTrue(AddressFinder.covers("media.discord.media"));
         assertFalse(AddressFinder.covers("rotterdam123.discord.gg"));
     }
 
@@ -53,6 +60,28 @@ public class AddressFinderTest {
         assertEquals(query.length + 22, subnet.length);
         query[query.length - 3] = 28; // AAAA
         assertNull(DnsMessage.addressQuestion(query));
+    }
+
+    @Test
+    public void replacementIsUsedWhenDnsIsEmptyOrClosed() throws Exception {
+        for (boolean empty : new boolean[] {true, false}) {
+            assertReplacement("discord.com", "162.159.128.233", empty);
+            assertReplacement("www.youtube.com", "142.251.154.13", empty);
+        }
+    }
+
+    private static void assertReplacement(String host, String ip, boolean empty) throws Exception {
+        byte[] expected = Packets.intToBytes(EngineConfig.ipToInt(ip));
+        AddressFinder finder = new AddressFinder(q -> {
+            if (empty) return DnsMessage.answer(q, Collections.emptyList(), 60);
+            throw new IOException("DNS закрыт");
+        }, q -> {
+            throw new AssertionError("внешний DNS не нужен");
+        }, null, address -> Arrays.equals(address, expected));
+        byte[] response = finder.resolve(DnsMessage.query(host));
+        List<byte[]> addresses = DnsMessage.addresses(response);
+        assertArrayEquals(expected, addresses.get(0));
+        assertTrue("должны остаться запасные адреса", addresses.size() > 1);
     }
 
     @Test

@@ -1,9 +1,19 @@
 package io.github.er1ika.localvpn.engine;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Адреса посредников для сайтов, которые сами не пускают Россию: ChatGPT, Gemini, Spotify и других.
@@ -58,18 +68,29 @@ public final class Relays implements DnsResolver {
 
     private static final long PAUSE_MS = 60_000;
     private static final long DEADLINE_MS = 4_000;
+    /** До секунды ждём другие регионы после первого ответа, чтобы не задерживать сайт сильнее. */
+    private static final long REGION_GRACE_MS = 1_000;
 
-    private final DnsResolver resolver;
+    private final List<DnsResolver> resolvers;
+    private final ExecutorService workers;
     /** До этого времени DNS посредников не спрашиваем: он не отвечал. */
     private volatile long downUntil;
 
     public Relays() {
-        this(new DohResolver(DEADLINE_MS, "https://eu.geohide.ru/dns-query",
-                "https://geohide.ru/dns-query", "https://us.geohide.ru/dns-query"));
+        this(new ArrayList<DnsResolver>(Arrays.asList(
+                new DohResolver(DEADLINE_MS, "https://eu.geohide.ru/dns-query"),
+                new DohResolver(DEADLINE_MS, "https://geohide.ru/dns-query"),
+                new DohResolver(DEADLINE_MS, "https://us.geohide.ru/dns-query"))));
     }
 
     Relays(DnsResolver resolver) {
-        this.resolver = resolver;
+        this(Collections.singletonList(resolver));
+    }
+
+    Relays(List<DnsResolver> resolvers) {
+        this.resolvers = resolvers;
+        workers = resolvers.size() > 1 ? Executors.newCachedThreadPool(
+                task -> Threads.create(task, "relay")) : null;
     }
 
     static boolean covers(String host) {
@@ -85,16 +106,65 @@ public final class Relays implements DnsResolver {
     public byte[] resolve(byte[] query) throws IOException {
         if (VpnEngine.now() < downUntil) throw new IOException("DNS посредников не отвечает");
         try {
-            return resolver.resolve(query);
+            if (resolvers.size() == 1) return resolvers.get(0).resolve(query);
+            return resolveRegions(query);
         } catch (IOException e) {
             downUntil = VpnEngine.now() + PAUSE_MS;
             throw e;
         }
     }
 
+    /** Спрашивает регионы параллельно и объединяет их адреса, чтобы один мёртвый не ломал остальные. */
+    private byte[] resolveRegions(byte[] query) throws IOException {
+        if (resolvers.isEmpty()) throw new IOException("DNS посредников не настроен");
+        CompletionService<byte[]> answers = new ExecutorCompletionService<>(workers);
+        for (DnsResolver resolver : resolvers) {
+            answers.submit(() -> resolver.resolve(query.clone()));
+        }
+        List<byte[]> addresses = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        byte[] fallback = null;
+        IOException last = null;
+        long deadline = VpnEngine.now() + DEADLINE_MS;
+        long grace = Long.MAX_VALUE;
+        for (int i = 0; i < resolvers.size(); i++) {
+            long until = addresses.isEmpty() ? deadline : Math.min(deadline, grace);
+            long wait = until - VpnEngine.now();
+            if (wait <= 0) break;
+            Future<byte[]> future;
+            try {
+                future = answers.poll(wait, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("поиск посредников прерван", e);
+            }
+            if (future == null) break;
+            try {
+                byte[] response = future.get();
+                if (fallback == null) fallback = response;
+                for (byte[] address : DnsMessage.addresses(response)) {
+                    if (seen.add(Arrays.toString(address))) addresses.add(address);
+                }
+                if (!addresses.isEmpty() && grace == Long.MAX_VALUE) {
+                    grace = VpnEngine.now() + REGION_GRACE_MS;
+                }
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                last = cause instanceof IOException ? (IOException) cause : new IOException(cause);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("поиск посредников прерван", e);
+            }
+        }
+        if (!addresses.isEmpty()) return DnsMessage.answer(query, addresses, 60);
+        if (fallback != null) return fallback;
+        if (last != null) throw last;
+        throw new IOException("DNS посредников не ответил");
+    }
+
     @Override
     public void reset() {
         downUntil = 0;
-        resolver.reset();
+        for (DnsResolver resolver : resolvers) resolver.reset();
     }
 }

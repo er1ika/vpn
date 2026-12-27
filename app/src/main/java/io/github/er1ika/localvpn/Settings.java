@@ -105,7 +105,9 @@ final class Settings {
 
     /** Открывать ли через посредников сайты, которые сами закрыты для России. */
     boolean relays() {
-        return serversAsked() && prefs.getBoolean(RELAYS, false);
+        // У старых установок ключ мог не сохраниться: не отключаем посредников
+        // после ранее данным согласию, но и до вопроса к ним не обращаемся.
+        return serversAsked() && prefs.getBoolean(RELAYS, true);
     }
 
     void setRelays(boolean value) {
