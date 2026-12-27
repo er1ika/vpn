@@ -55,6 +55,8 @@ final class StrategyMemory {
         long workedAt = Long.MIN_VALUE;
         /** Соединения замирали: сначала пробуем подделки, они это лечат. */
         boolean fakesFirst;
+        /** Первый способ не сработал: пришлось перейти к запасному. */
+        boolean fallback;
         /** Записан ли способ в хранилище. */
         boolean saved;
         /** Способы, которые отвечают, но потом зависают: ответ — ещё не успех. */
@@ -146,7 +148,8 @@ final class StrategyMemory {
         if (isBlockedService(site)) {
             for (Map.Entry<String, Choice> entry : bySite.entrySet()) {
                 Choice c = entry.getValue();
-                if (isBlockedService(entry.getKey()) && c.worked && (c.tried[0] || c.bad[0])) {
+                if (!entry.getKey().equals(site) && isBlockedService(entry.getKey())
+                        && c.worked && (c.fallback || c.bad[0])) {
                     return c.index;
                 }
             }
@@ -233,6 +236,7 @@ final class StrategyMemory {
     synchronized int failed(String host, int index) {
         Choice e = choiceFor(siteOf(host));
         if (e.index == index) {
+            if (index == 0) e.fallback = true;
             e.tried[index] = true;
             e.index = next(e);
             e.worked = false;
@@ -255,7 +259,8 @@ final class StrategyMemory {
         e.proved = false;
         e.stalls = 0;
         // Первый способ и так пробуется первым: незачем записывать все посещённые сайты.
-        save(site, e, index == defaultFor(site) ? null : Desync.AUTO_ORDER[index]);
+        int base = site.equals(VIDEO) ? defaultFor(site) : firstFor(site);
+        save(site, e, index == base ? null : Desync.AUTO_ORDER[index]);
     }
 
     /** Соединение передало столько данных, что заморозка его точно не коснулась. */
