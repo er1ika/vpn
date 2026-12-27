@@ -25,7 +25,8 @@ final class ClientHello {
         this.host = host;
         this.nameAt = nameAt;
         this.nameEnd = nameEnd;
-        splitAt = nameAt + (nameEnd - nameAt) / 2;
+        int siteLength = StrategyMemory.siteOf(host).length();
+        splitAt = nameEnd - siteLength + siteLength / 2;
     }
 
     /** Может ли поток, начинающийся с этих байтов, оказаться рукопожатием TLS. */
