@@ -104,6 +104,8 @@ abstract class TelegramLink implements Closeable {
         private static final int PING = 9;
         private static final int PONG = 10;
         private static final int MAX_ANSWER = 64 * 1024;
+        /** Ограничение работы receive(): непрерывные служебные кадры не блокируют поток. */
+        private static final int MAX_READ_BYTES = 64 * 1024;
 
         private final Wire wire;
         /** Записать в заголовок потока; 0 — не нужно: датацентр виден из имени сервера. */
@@ -249,13 +251,17 @@ abstract class TelegramLink implements Closeable {
 
         @Override
         byte[] receive() throws IOException {
-            while (received.size() == 0 && !closed) {
+            int total = 0;
+            while (received.size() == 0 && !closed && total < MAX_READ_BYTES) {
                 int n = wire.read(0);
                 if (n == 0) return NOTHING;
                 if (n < 0) return null;
+                total += n;
                 parse(wire.plain);
+                // В TLS может быть уже прочитана следующая запись: дочитаем её без ожидания.
+                if (received.size() == 0 && !closed && !wire.incomplete()) return NOTHING;
             }
-            if (received.size() == 0) return null;
+            if (received.size() == 0) return closed ? null : NOTHING;
             byte[] result = received.toByteArray();
             received.reset();
             return result;
