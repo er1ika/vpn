@@ -43,7 +43,7 @@ public final class AddressFinder implements DnsResolver {
     private static final String[] YOUTUBE_DOMAINS = {
         "youtube.com", "ytimg.com", "ggpht.com", "youtu.be", "youtube-nocookie.com",
         "youtubekids.com", "youtubei.googleapis.com", "youtube.googleapis.com",
-        "jnn-pa.googleapis.com", "yt3.googleusercontent.com",
+        "jnn-pa.googleapis.com", "yt3.googleusercontent.com", "redirector.googlevideo.com",
     };
     /** Их отдаёт любой из адресов Cloudflare, выделенных Discord. Серверы звонков сюда не входят. */
     private static final String[] DISCORD_DOMAINS = {
@@ -88,17 +88,18 @@ public final class AddressFinder implements DnsResolver {
         KNOWN.put(YOUTUBE, new String[] {"142.251.154.13", "142.251.147.6", "142.251.156.119",
             "142.251.150.4", "142.251.152.13", "142.251.145.6", "142.251.151.119", "172.217.113.4",
             "172.217.116.4", "172.217.119.4", "192.178.40.6", "192.178.41.6"});
-        KNOWN.put(DISCORD, new String[] {"162.159.128.233", "162.159.135.232", "162.159.137.232",
-            "162.159.138.232"});
+        KNOWN.put(DISCORD, new String[] {"162.159.128.233", "162.159.129.233", "162.159.130.233",
+            "162.159.133.234", "162.159.134.234", "162.159.135.232", "162.159.136.232",
+            "162.159.137.232", "162.159.138.232"});
     }
 
-    private static final int CONNECT_TIMEOUT_MS = 1_500;
-    private static final long SEARCH_TIMEOUT_MS = 4_000;
+    private static final int CONNECT_TIMEOUT_MS = 1_000;
+    private static final long SEARCH_TIMEOUT_MS = 3_500;
     private static final long REMEMBER_MS = 5 * 60_000;
     private static final long REMEMBER_FAILURE_MS = 60_000;
     private static final long AVOID_MS = 10 * 60_000;
     /** Сколько после первого ответившего адреса ждать остальные. */
-    private static final long GRACE_MS = 80;
+    private static final long GRACE_MS = 50;
     private static final int ANSWER_TTL_SECONDS = 300;
 
     /** Результат проверки и время, до которого ему можно верить. */
@@ -124,6 +125,7 @@ public final class AddressFinder implements DnsResolver {
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
+    private final Map<String, Object> locks = new ConcurrentHashMap<>();
     private final ExecutorService workers = Executors.newCachedThreadPool(
             task -> Threads.create(task, "address"));
 
@@ -216,20 +218,21 @@ public final class AddressFinder implements DnsResolver {
         return host.endsWith(".fbcdn.net") ? FACEBOOK_MEDIA : host;
     }
 
-    /** Ищет одновременно только один поток: остальным нужен тот же ответ. */
-    private synchronized byte[] findOther(String source) {
-        Checked<byte[]> known = found.get(source);
-        if (known != null && known.fresh()) return known.value;
-        List<byte[]> spare = new ArrayList<>();
-        for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
-        // Эти серверы известны заранее, и спрашивать о них весь мир обычно незачем.
-        boolean spareFirst = source.equals(YOUTUBE) || source.equals(DISCORD);
-        byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
-        if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
-        boolean success = address != null;
-        found.put(source, new Checked<>(success ? address : new byte[0],
-                success ? REMEMBER_MS : REMEMBER_FAILURE_MS));
-        return success ? address : new byte[0];
+    /** Ищет одновременно только один поток на каждый сервис: остальным нужен тот же ответ. */
+    private byte[] findOther(String source) {
+        synchronized (locks.computeIfAbsent(source, k -> new Object())) {
+            Checked<byte[]> known = found.get(source);
+            if (known != null && known.fresh()) return known.value;
+            List<byte[]> spare = new ArrayList<>();
+            for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
+            // Сначала проверяем заранее известные запасные адреса: это занимает ~50 мс вместо 4 с.
+            byte[] address = first(reachable(spare));
+            if (address == null) address = first(reachable(worldwide(source)));
+            boolean success = address != null;
+            found.put(source, new Checked<>(success ? address : new byte[0],
+                    success ? REMEMBER_MS : REMEMBER_FAILURE_MS));
+            return success ? address : new byte[0];
+        }
     }
 
     /** Адреса, которые DNS выдаёт в разных странах. */

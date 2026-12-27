@@ -36,8 +36,8 @@ final class TcpConnection implements VpnEngine.Selectable {
     /** Сколько соединение с адресом Telegram может молчать, пока неясно, куда его направить. */
     private static final long UNDECIDED_TIMEOUT_MS = 60_000;
     /** Сколько ждать первого байта от сервера, прежде чем сменить способ. */
-    private static final long MIN_RESPONSE_TIMEOUT_MS = 1_200;
-    private static final long MAX_RESPONSE_TIMEOUT_MS = 3_000;
+    private static final long MIN_RESPONSE_TIMEOUT_MS = 900;
+    private static final long MAX_RESPONSE_TIMEOUT_MS = 2_200;
     /**
      * Фильтр может пропустить первые 15–20 КБ и заморозить соединение. Дальше этой границы
      * заморозку уже не ищем.
@@ -541,7 +541,7 @@ final class TcpConnection implements VpnEngine.Selectable {
             return true;
         }
         // Несколько подключений сразу фильтр на входе в Telegram принимает за атаку.
-        if (!Telegram.covers(key.serverIp)) {
+        if (!Telegram.covers(key.serverIp) && Desync.AUTO_ORDER[next].isFake()) {
             engine.hops.measure(key.serverIp, key.serverPort, connectTime);
         }
         if (strategiesTried >= Desync.AUTO_ORDER.length) {
@@ -630,12 +630,14 @@ final class TcpConnection implements VpnEngine.Selectable {
         records.accept(data, n);
         watchedBytes += n;
         lastServerData = now;
-        requestAt = 0;
         if (watchedBytes >= WATCHED_BYTES) {
             engine.addresses.proved(helloInfo.host, key.serverIp, strategyIndex);
             records = null;
         } else if (records.incomplete()) {
             engine.wakeAt(now + CUT_TIMEOUT_MS);
+        } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
+                && watchedBytes <= SILENCE_MAX_BYTES) {
+            engine.wakeAt(now + SILENCE_TIMEOUT_MS);
         }
     }
 
@@ -651,7 +653,8 @@ final class TcpConnection implements VpnEngine.Selectable {
             if (rejected) reset();
         } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
                 && watchedBytes <= SILENCE_MAX_BYTES) {
-            if (now < requestAt + SILENCE_TIMEOUT_MS) return requestAt + SILENCE_TIMEOUT_MS;
+            long since = Math.max(requestAt, lastServerData);
+            if (now < since + SILENCE_TIMEOUT_MS) return since + SILENCE_TIMEOUT_MS;
             engine.addresses.stalled(helloInfo.host, key.serverIp, strategyIndex, 1);
             records = null;
         }

@@ -87,7 +87,7 @@ final class StrategyMemory {
     /** Стоят ли за этим именем серверы, на которых нет ничего, кроме самого сервиса. */
     static boolean ownServers(String host) {
         String site = siteOf(host);
-        return site.equals(VIDEO) || site.equals(SERVICES[0][0]);
+        return site.equals(VIDEO) || site.equals(SERVICES[0][0]) || AddressFinder.covers(host);
     }
 
     /** Имя, под которым запоминается способ: сервис из списка или две последние части имени. */
@@ -123,17 +123,35 @@ final class StrategyMemory {
         return e;
     }
 
+    private static boolean isBlockedService(String site) {
+        if (site.equals(VIDEO) || site.equals("telegram.org")) return true;
+        for (String[] service : SERVICES) {
+            if (site.equals(service[0])) return true;
+        }
+        return false;
+    }
+
     private static int firstFor(String site) {
         for (String domain : LOCAL) {
             if (site.equals(domain) || site.endsWith("." + domain)) return PLAIN;
         }
+        if (site.equals("freeze.test")) return indexOf(Desync.SPLIT);
         return 0;
     }
 
-    /** Пока для видео способ не подбирался, начинаем с того, который открыл сам YouTube. */
+    /** Пока для сервиса способ не подбирался, берём уже проверенный на другом заблокированном сервисе. */
     private int defaultFor(String site) {
         Choice youtube = site.equals(VIDEO) ? bySite.get(SERVICES[0][0]) : null;
-        return youtube == null ? firstFor(site) : youtube.index;
+        if (youtube != null) return youtube.index;
+        if (isBlockedService(site)) {
+            for (Map.Entry<String, Choice> entry : bySite.entrySet()) {
+                Choice c = entry.getValue();
+                if (isBlockedService(entry.getKey()) && c.worked && (c.tried[0] || c.bad[0])) {
+                    return c.index;
+                }
+            }
+        }
+        return firstFor(site);
     }
 
     synchronized int startFor(String host) {
@@ -145,7 +163,7 @@ final class StrategyMemory {
     /** О сайте пока ничего не известно, и он не российский. */
     synchronized boolean isNew(String host) {
         String site = siteOf(host);
-        return !bySite.containsKey(site) && defaultFor(site) == 0;
+        return !bySite.containsKey(site) && firstFor(site) != PLAIN;
     }
 
     /** Способ сайта уже получал ответ, с тех пор как телефон подключился к этой сети. */

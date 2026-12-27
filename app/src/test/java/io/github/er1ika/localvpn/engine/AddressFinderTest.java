@@ -15,6 +15,7 @@ public class AddressFinderTest {
         assertTrue(AddressFinder.covers("scontent-arn2-1.cdninstagram.com"));
         assertFalse(AddressFinder.covers("notinstagram.com"));
         assertTrue(AddressFinder.covers("i.ytimg.com"));
+        assertTrue(AddressFinder.covers("redirector.googlevideo.com"));
         assertFalse(AddressFinder.covers("rr1---sn-abc.googlevideo.com"));
         assertFalse(AddressFinder.covers("maps.googleapis.com"));
         assertTrue(AddressFinder.covers("gateway.discord.gg"));

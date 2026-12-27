@@ -14,6 +14,7 @@ import java.nio.channels.SelectionKey;
 final class UdpSession implements VpnEngine.Selectable {
     static final long IDLE_TIMEOUT_MS = 60_000;
     private static final int PACKETS_PER_EVENT = 64;
+    private static final byte[] FAKE_UDP = new byte[64];
 
     private final VpnEngine engine;
     private final int clientIp;
@@ -36,11 +37,31 @@ final class UdpSession implements VpnEngine.Selectable {
         }
     }
 
+    private static boolean isVoiceHandshake(byte[] data, int off, int len) {
+        if (len < 20 || data[off] != 0 || data[off + 1] != 1) return false;
+        // Discord IP Discovery (74 байта) или STUN Binding Request (0x2112A442).
+        return (len == 74 && data[off + 2] == 0 && data[off + 3] == 70)
+                || (data[off + 4] == 0x21 && data[off + 5] == 0x12
+                        && data[off + 6] == (byte) 0xa4 && data[off + 7] == 0x42);
+    }
+
     void send(byte[] data, int off, int len, int serverIp, int serverPort, long now) {
         lastActive = now;
         try {
-            channel.send(ByteBuffer.wrap(data, off, len), new InetSocketAddress(
-                    InetAddress.getByAddress(Packets.intToBytes(serverIp)), serverPort));
+            InetSocketAddress target = new InetSocketAddress(
+                    InetAddress.getByAddress(Packets.intToBytes(serverIp)), serverPort);
+            if (engine.control != null && isVoiceHandshake(data, off, len)) {
+                try {
+                    engine.control.setUdpTtl(channel, 3);
+                    for (int i = 0; i < 2; i++) channel.send(ByteBuffer.wrap(FAKE_UDP), target);
+                } catch (IOException ignored) {
+                } finally {
+                    try {
+                        engine.control.setUdpTtl(channel, 64);
+                    } catch (IOException ignored) {}
+                }
+            }
+            channel.send(ByteBuffer.wrap(data, off, len), target);
             engine.countUp(len);
         } catch (IOException e) {
             // UDP не гарантирует доставку: приложение само решит, повторять ли отправку.

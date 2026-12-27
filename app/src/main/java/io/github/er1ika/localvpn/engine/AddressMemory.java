@@ -43,6 +43,7 @@ final class AddressMemory {
         int method = -1;
         /** Биты способов, которые здесь не сработали. */
         int tried;
+        int failedMask;
         int failures;
         long failingSince;
     }
@@ -126,14 +127,21 @@ final class AddressMemory {
     int failed(String host, int ip, int port, int index, long now) {
         Node n = node(host, ip);
         if (n.method >= 0 && n.method != index) return n.method; // соседнее соединение уже впереди
-        if (now - n.failingSince > FAILURES_TTL_MS) n.failures = 0;
-        if (n.failures++ == 0) n.failingSince = now;
+        if (now - n.failingSince > FAILURES_TTL_MS) {
+            n.failures = 0;
+            n.failedMask = 0;
+        }
+        if ((n.failedMask & (1 << index)) == 0) {
+            n.failedMask |= 1 << index;
+            if (n.failures++ == 0) n.failingSince = now;
+        }
         boolean works = strategies.isConfirmed(host);
-        // Только свои серверы Google: на общих адресах вроде Cloudflare живут и другие сайты.
+        // Только свои серверы сервиса: на общих адресах вроде Cloudflare живут и другие сайты.
         if (StrategyMemory.ownServers(host) && lastAnswer > n.failingSince
                 && (works || strategies.isConfirmed("youtube.com"))
                 && n.failures >= (works ? ATTEMPTS : FIRST_ATTEMPTS)) {
             n.failures = 0; // список неудач остаётся: в следующий раз попробуем другие способы
+            n.failedMask = 0;
             close(ip, port, now);
             return CLOSED;
         }
@@ -158,6 +166,7 @@ final class AddressMemory {
         boolean exception = n.method == index && index != strategies.startFor(host)
                 && strategies.workedSince(host, n.failingSince);
         n.failures = 0;
+        n.failedMask = 0;
         n.tried = 0;
         if (exception) return; // на остальных адресах по-прежнему работает прежний способ
         n.method = -1;

@@ -115,6 +115,16 @@ public class AddressMemoryTest {
     }
 
     @Test
+    public void parallelFailuresOnSameStrategyDoNotCloseVideoServer() {
+        memory.answered(100);
+        memory.worked("www.youtube.com", GOOD, 443, 0, 100);
+        for (int i = 0; i < 6; i++) {
+            assertNotEquals(AddressMemory.CLOSED, memory.failed(VIDEO, GOOD, 443, 0, 200 + i));
+        }
+        assertFalse(memory.isClosed(GOOD, 443, 210));
+    }
+
+    @Test
     public void freezeTeachesWholeHosting() {
         int split = 0;
         memory.worked("one.org", GOOD, 443, split, 10);

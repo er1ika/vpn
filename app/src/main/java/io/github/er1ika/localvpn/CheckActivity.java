@@ -196,9 +196,7 @@ public final class CheckActivity extends Activity {
             }
             if (result == Result.NO_DNS || result == Result.NO_CONNECTION
                     || result == Result.REFUSED) {
-                // От способа это не зависит. Но раньше сайт отвечал: значит, устал от проверок.
-                boolean limited = result == Result.NO_CONNECTION && i > 0;
-                finished(service, null, limited ? Result.BUSY : result);
+                finished(service, null, result);
                 return;
             }
             if (result == Result.FROZEN) best = result;

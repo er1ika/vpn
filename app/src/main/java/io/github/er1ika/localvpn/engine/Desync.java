@@ -41,14 +41,12 @@ public enum Desync {
     MIXED_DISORDER;
 
     /**
-     * Порядок перебора в автоматическом режиме: от самого совместимого к самому агрессивному.
-     * {@link #LATE_URGENT} пользователи ByeDPI хвалят на T2 и Мегафоне, {@link #URGENT_RECORD} и
-     * {@link #URGENT_PIECES} — на Билайне и МТС. Подделки стоят дальше: если сервер ближе, чем
-     * рассчитано, подделка до него дойдёт. {@link #NONE} нужен там, где пропускают только понятное.
+     * Порядок перебора в автоматическом режиме: сначала быстрые способы без потери пакетов, которые
+     * сразу обходят и обычную блокировку по имени, и заморозку потока после 16 КБ.
      */
     static final Desync[] AUTO_ORDER = {
-        SPLIT, TLS_RECORD, DISORDER, LATE_URGENT, FAKE, URGENT_RECORD, URGENT_PIECES, FAKE_LOCAL,
-        MIXED_DISORDER, MULTI_DISORDER, FAKE_FAR, URGENT, NONE
+        URGENT_RECORD, TLS_RECORD, DISORDER, URGENT_PIECES, LATE_URGENT, FAKE, FAKE_LOCAL,
+        MULTI_DISORDER, MIXED_DISORDER, FAKE_FAR, URGENT, SPLIT, NONE
     };
 
     /** Где резать имя, считая от его начала. Числа — из способов, проверенных пользователями ByeDPI. */
@@ -89,6 +87,10 @@ public enum Desync {
     boolean risky() {
         return fakeHost != null || this == URGENT || this == URGENT_RECORD || this == LATE_URGENT
                 || this == URGENT_PIECES;
+    }
+
+    boolean isFake() {
+        return fakeHost != null;
     }
 
     /** Как отправить поток b, в начале которого лежит разобранный ClientHello. */
@@ -140,7 +142,8 @@ public enum Desync {
             add(steps, all, middle, all.length, 0);
         } else if (this == URGENT_RECORD || this == LATE_URGENT) {
             steps.add(new Step(Arrays.copyOf(all, 1), this == LATE_URGENT ? 1 : 0, null, true));
-            add(steps, all, 1, all.length, 0);
+            add(steps, all, 1, middle, 0);
+            add(steps, all, middle, all.length, 0);
         } else if (this == URGENT_PIECES || this == MIXED_DISORDER) {
             boolean mixed = this == MIXED_DISORDER;
             steps.add(new Step(Arrays.copyOf(all, 1), mixed ? 1 : 0, null, !mixed));
