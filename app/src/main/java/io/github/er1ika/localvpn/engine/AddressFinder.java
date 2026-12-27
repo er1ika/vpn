@@ -47,8 +47,11 @@ public final class AddressFinder implements DnsResolver {
     };
     /** Их отдаёт любой из адресов Cloudflare, выделенных Discord. Серверы звонков сюда не входят. */
     private static final String[] DISCORD_DOMAINS = {
-        "discord.com", "discordapp.com", "discordapp.net", "gateway.discord.gg",
+        "discord.com", "discordapp.com", "discordapp.net", "discord.media",
+        "discordusercontent.com", "gateway.discord.gg",
     };
+    /** Приглашения Discord используют те же серверы, но его голосовые поддомены — нет. */
+    private static final Set<String> DISCORD_EXACT = Collections.singleton("discord.gg");
     /**
      * Все эти сайты Telegram отдаёт и адрес {@link Telegram#SPARE_WEBSITE}, а выданные DNS закрыты.
      * Список — как в файле hosts проекта https://github.com/Flowseal/zapret-discord-youtube.
@@ -122,6 +125,12 @@ public final class AddressFinder implements DnsResolver {
     private final DnsResolver worldwide;
     /** Посредники для сайтов, закрытых для России; null — пользователь их не хочет. */
     private final Relays relays;
+    /** Проверка адреса отдельна от DNS, чтобы её можно было проверить без внешней сети. */
+    interface Probe {
+        boolean test(byte[] address) throws IOException;
+    }
+
+    private final Probe probe;
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
@@ -135,9 +144,22 @@ public final class AddressFinder implements DnsResolver {
     }
 
     public AddressFinder(DnsResolver resolver, DnsResolver worldwide, Relays relays) {
+        this(resolver, worldwide, relays, AddressFinder::tcpConnect);
+    }
+
+    AddressFinder(DnsResolver resolver, DnsResolver worldwide, Relays relays, Probe probe) {
         this.resolver = resolver;
         this.worldwide = worldwide;
         this.relays = relays;
+        this.probe = probe;
+    }
+
+    private static boolean tcpConnect(byte[] address) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getByAddress(address), 443),
+                    CONNECT_TIMEOUT_MS);
+            return true;
+        }
     }
 
     @Override
@@ -173,13 +195,24 @@ public final class AddressFinder implements DnsResolver {
         if (known != null && known.fresh() && known.value.length > 0) {
             return answer(query, Collections.singletonList(known.value));
         }
-        byte[] response = resolver.resolve(query);
-        List<byte[]> addresses = DnsMessage.addresses(response);
-        if (addresses.isEmpty()) return response;
-        List<byte[]> live = reachable(addresses);
-        if (!live.isEmpty()) return answer(query, live);
+        byte[] response = null;
+        IOException failure = null;
+        try {
+            response = resolver.resolve(query);
+            List<byte[]> addresses = DnsMessage.addresses(response);
+            if (!addresses.isEmpty()) {
+                List<byte[]> live = reachable(addresses);
+                if (!live.isEmpty()) return answer(query, live);
+            }
+        } catch (IOException e) {
+            // Даже если DNS целиком закрыт, у YouTube и Discord есть известные адреса.
+            // Для остальных покрытых сервисов попробуем ответ из других стран.
+            failure = e;
+        }
         byte[] other = findOther(source);
-        return other.length == 0 ? response : answer(query, Collections.singletonList(other));
+        if (other.length > 0) return answer(query, withAlternatives(other, source));
+        if (response != null) return response;
+        throw failure == null ? new IOException("DNS не дал адреса") : failure;
     }
 
     /** Отвечающие посредники; пусто — без них. */
@@ -195,9 +228,28 @@ public final class AddressFinder implements DnsResolver {
         return DnsMessage.answer(query, addresses, ANSWER_TTL_SECONDS);
     }
 
+    /**
+     * Если обычный DNS мёртв, отдаём не один случайный запасной адрес, а небольшой список.
+     * Приложение сможет переключиться на него без нового DNS-запроса. Для остальных сервисов
+     * достаточно одного проверенного адреса.
+     */
+    private static List<byte[]> withAlternatives(byte[] first, String source) {
+        List<byte[]> result = new ArrayList<>();
+        result.add(first);
+        if (!source.equals(YOUTUBE) && !source.equals(DISCORD)) return result;
+        Set<String> seen = new LinkedHashSet<>();
+        seen.add(Arrays.toString(first));
+        for (String ip : KNOWN.getOrDefault(source, new String[0])) {
+            byte[] candidate = ipBytes(ip);
+            if (seen.add(Arrays.toString(candidate))) result.add(candidate);
+            if (result.size() == 4) break;
+        }
+        return result;
+    }
+
     static boolean covers(String host) {
         return belongs(host, DOMAINS) || belongs(host, YOUTUBE_DOMAINS)
-                || belongs(host, DISCORD_DOMAINS);
+                || belongs(host, DISCORD_DOMAINS) || DISCORD_EXACT.contains(host);
     }
 
     private static boolean belongs(String host, String[] domains) {
@@ -213,7 +265,7 @@ public final class AddressFinder implements DnsResolver {
      */
     static String sourceFor(String host) {
         if (belongs(host, YOUTUBE_DOMAINS)) return YOUTUBE;
-        if (belongs(host, DISCORD_DOMAINS)) return DISCORD;
+        if (belongs(host, DISCORD_DOMAINS) || DISCORD_EXACT.contains(host)) return DISCORD;
         if (host.endsWith(".cdninstagram.com") || INSTAGRAM_HOSTS.contains(host)) return INSTAGRAM;
         return host.endsWith(".fbcdn.net") ? FACEBOOK_MEDIA : host;
     }
@@ -274,15 +326,15 @@ public final class AddressFinder implements DnsResolver {
         for (byte[] address : unknown) {
             attempts.submit(() -> {
                 boolean ok = false;
-                try (Socket socket = new Socket()) {
-                    socket.connect(new InetSocketAddress(InetAddress.getByAddress(address), 443),
-                            CONNECT_TIMEOUT_MS);
-                    ok = true;
+                try {
+                    ok = probe.test(address);
+                } catch (IOException unavailable) {
+                    // Адрес не отвечает; кэш ниже не будет дёргать его снова.
                 } finally {
                     reachable.put(Arrays.toString(address),
                             new Checked<>(ok, ok ? REMEMBER_MS : REMEMBER_FAILURE_MS));
                 }
-                return address;
+                return ok ? address : null;
             });
         }
         long deadline = VpnEngine.now() + (live.isEmpty() ? CONNECT_TIMEOUT_MS + 500 : 0);

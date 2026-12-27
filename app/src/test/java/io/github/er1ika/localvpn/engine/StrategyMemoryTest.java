@@ -33,6 +33,8 @@ public class StrategyMemoryTest {
         assertEquals("example.org", StrategyMemory.siteOf("a.b.example.org"));
         assertEquals("localhost", StrategyMemory.siteOf("localhost"));
         assertEquals(Desync.TLS_RECORD, Desync.AUTO_ORDER[0]);
+        memory.worked("discord.com", 4);
+        assertEquals(4, memory.startFor("cdn.discordusercontent.com"));
     }
 
     @Test

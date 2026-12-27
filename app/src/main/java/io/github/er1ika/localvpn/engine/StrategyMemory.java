@@ -25,7 +25,8 @@ final class StrategyMemory {
             "youtubekids.com"},
         {"instagram.com", "cdninstagram.com", "facebook.com", "facebook.net", "fbcdn.net", "fb.com",
             "threads.net", "threads.com", "whatsapp.com", "whatsapp.net"},
-        {"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media"},
+        {"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media",
+            "discordusercontent.com"},
         {"x.com", "twitter.com", "twimg.com", "t.co"},
     };
 
