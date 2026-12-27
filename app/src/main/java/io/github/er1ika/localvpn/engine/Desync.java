@@ -45,7 +45,7 @@ public enum Desync {
      * обходящих заморозку после 16 КБ, к подделкам и способам со срочным байтом.
      */
     static final Desync[] AUTO_ORDER = {
-        TLS_RECORD, LATE_URGENT, DISORDER, FAKE, FAKE_LOCAL, URGENT_RECORD, MULTI_DISORDER,
+        TLS_RECORD, DISORDER, FAKE, LATE_URGENT, FAKE_LOCAL, URGENT_RECORD, MULTI_DISORDER,
         MIXED_DISORDER, URGENT_PIECES, FAKE_FAR, URGENT, SPLIT, NONE
     };
 
