@@ -624,7 +624,7 @@ final class TelegramBridge {
         }
         int attempts = route.kind == Kind.WEB ? Desync.AUTO_ORDER.length
                 : route.kind == Kind.DIRECT ? 1 : route.kind == Kind.SPARE_TLS ? 6 : 2;
-        int method = site == null ? 0 : strategies.startFor(site);
+        int method = methodFor(site);
         int weak = -1; // способ, с которым соединение отвечает, но обрывается
         boolean[] weakMethods = new boolean[Desync.AUTO_ORDER.length];
         boolean[] tried = new boolean[Desync.AUTO_ORDER.length];
@@ -638,7 +638,16 @@ final class TelegramBridge {
             } catch (Interference e) {
                 if (Thread.currentThread().isInterrupted()) return Quality.NONE;
                 if (weak < 0) {
-                    method = strategies.failed(site, method);
+                    if (site != null) {
+                        method = strategies.failed(site, method);
+                    } else {
+                        // У этого пути нет общего имени сервиса: память способа не нужна,
+                        // но следующий способ всё равно должен быть пробован.
+                        do {
+                            method++;
+                        } while (method < tried.length && tried[method]);
+                        if (method == tried.length) break;
+                    }
                     continue;
                 }
             } catch (IOException e) {
@@ -719,8 +728,14 @@ final class TelegramBridge {
             byte[] data = link.receive();
             if (data == null) return reply.toByteArray();
             reply.write(data, 0, data.length);
-            if (data.length > 0) continue; // остаток мог уже прийти: сеть о нём не сообщит
             if (reply.size() >= Telegram.REPLY) return reply.toByteArray();
+            if (data.length > 0) {
+                // Не даём непрерывному потоку обойти таймаут и прерывание.
+                if (VpnEngine.now() >= deadline || Thread.currentThread().isInterrupted()) {
+                    return reply.toByteArray();
+                }
+                continue; // остаток мог уже прийти: сеть о нём не сообщит
+            }
             boolean sent = link.flush(); // после чтения: в очереди мог появиться ответ на «пинг»
             long left = deadline - VpnEngine.now();
             if (left <= 0 || Thread.currentThread().isInterrupted()) return reply.toByteArray();
@@ -763,7 +778,7 @@ final class TelegramBridge {
         if (r == null) return null;
         try {
             boolean current = r.route.name().equals(route.name())
-                    && r.link.method == strategies.startFor(route.kind.site);
+                    && r.link.method == methodFor(route.kind.site);
             if (current && r.link.receive() == TelegramLink.NOTHING) return r.link;
         } catch (IOException e) {
             // Успело закрыться.
@@ -810,10 +825,15 @@ final class TelegramBridge {
         }, READY_MS, TimeUnit.MILLISECONDS);
     }
 
+    /** Для путей без общего имени сервиса память способа не используется. */
+    private int methodFor(String site) {
+        return site == null ? 0 : strategies.startFor(site);
+    }
+
     /** Одна попытка подключиться этим путём, с тем способом маскировки, который запомнен. */
     private TelegramLink open(Route route, Target target) throws IOException {
         String site = route.kind.site;
-        int method = site == null ? 0 : strategies.startFor(site);
+        int method = methodFor(site);
         try {
             TelegramLink link = open(route, target, method);
             if (site != null) strategies.worked(site, method);
