@@ -219,6 +219,18 @@ final class DnsService {
         for (Waiting w : again) handle(w.query, w.reply);
     }
 
+    long currentGeneration() {
+        synchronized (pending) {
+            return generation;
+        }
+    }
+
+    boolean isCurrent(long generation) {
+        synchronized (pending) {
+            return this.generation == generation;
+        }
+    }
+
     void close() {
         workers.shutdownNow();
     }

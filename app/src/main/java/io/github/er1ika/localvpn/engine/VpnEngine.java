@@ -369,8 +369,13 @@ public final class VpnEngine {
         if (dstPort == 53) {
             // Перехватываем DNS к любому адресу: некоторые приложения не спрашивают систему.
             byte[] query = java.util.Arrays.copyOfRange(p, data, data + len);
-            dns.handle(query, response -> post(() -> writeTun(
-                    Packets.udp(dst, 53, src, srcPort, response, response.length))));
+            long generation = dns.currentGeneration();
+            dns.handle(query, response -> post(() -> {
+                // clearCache() мог уже выполниться, а этот callback ждёт в очереди движка.
+                if (running && dns.isCurrent(generation)) {
+                    writeTun(Packets.udp(dst, 53, src, srcPort, response, response.length));
+                }
+            }));
         } else if (dst == dnsIp || (dstPort == 443 && config.blockQuic)) {
             writeTun(Packets.portUnreachable(p, u));
         } else {
