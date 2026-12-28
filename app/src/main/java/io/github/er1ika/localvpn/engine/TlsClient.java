@@ -90,6 +90,7 @@ final class TlsClient extends Wire {
         sender = new HelloSender(channel, control, desync.plan(hello, parsed));
         sentMethod = sender.method;
         send(sender);
+        sentMethod = sender.method; // HelloSender мог понизить способ уже на проводе
         while (true) {
             switch (tls.getHandshakeStatus()) {
                 case NEED_TASK:

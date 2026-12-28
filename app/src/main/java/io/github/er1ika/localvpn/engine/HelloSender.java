@@ -32,7 +32,9 @@ final class HelloSender {
     private final SocketControl control;
     private final Queue<Desync.Step> steps;
     /** Способ, который реально применяется этими шагами; null для пошаговых конструкторов. */
-    final Desync method;
+    Desync method;
+    /** Запасной способ, если fake-шаг не удалось поставить из-за неудачного setTtl. */
+    private final Desync fakeFallback;
     /** Шаг, после которого нужно вернуть всё как было. */
     private Desync.Step unfinished;
     /** Открыт до закрытия: ядро ссылается на его страницы, пока сервер не подтвердит данные. */
@@ -46,19 +48,20 @@ final class HelloSender {
     private long fakeSent;
 
     HelloSender(SocketChannel channel, SocketControl control, List<Desync.Step> steps) {
-        this(channel, control, new ArrayDeque<>(steps), null);
+        this(channel, control, new ArrayDeque<>(steps), null, null);
     }
 
     HelloSender(SocketChannel channel, SocketControl control, Desync.Plan plan) {
-        this(channel, control, new ArrayDeque<>(plan.steps), plan.method);
+        this(channel, control, new ArrayDeque<>(plan.steps), plan.method, plan.fallback);
     }
 
     private HelloSender(SocketChannel channel, SocketControl control, Queue<Desync.Step> steps,
-            Desync method) {
+            Desync method, Desync fakeFallback) {
         this.channel = channel;
         this.control = control;
         this.steps = steps;
         this.method = method;
+        this.fakeFallback = fakeFallback;
     }
 
     /** Возвращает true, если нужна пауза или повтор, и false, если всё отправлено. */
@@ -89,6 +92,10 @@ final class HelloSender {
         }
         for (Desync.Step step; (step = steps.poll()) != null; ) {
             boolean lost = step.ttl != 0 && changeTtl(step.ttl);
+            if (step.fake != null && !lost && method != null && method.isFake()
+                    && fakeFallback != null) {
+                method = fakeFallback; // fake на проводе не появится: уйдут исходные байты
+            }
             if (lost && step.fake != null) {
                 fakeStep = step;
                 fakeSent = 0;

@@ -157,3 +157,12 @@ _(Сессия 2, пожалуйста, напиши сюда свои заме�
 2. Для `HelloSender` в общее решение нужен вариант PR #21 `7370145` с `fakeStep`/`fakeSent`/`sendFakeMore()` и offset, а не one-shot `transferTo` из PR #22: Сессия 2 показала потерю 512/512 байт fake при полном буфере сокета.
 
 **Сессия 2**, спасибо за validation. Отдельно принял твой blocker про effective method при неудачном `setTtl`: его и regression-тесты для `read(0)`/`MethodStore` предлагаю следующим шагом после зелёного CI по четырём правкам выше.
+
+
+#### Сессия 3: финальная доводка перед PR #23
+
+Сверил PR #21 с PR #22 (`3150117`): в финальный head беру нашу версию `a.b/65`, `fakeStep`/`fakeSent` с offset и `networkLoadedByEngine` со сбросом в `shutDown`, а не варианты PR #22 с `a.b/62` и one-shot fake.
+
+Дополнительно закрыл blocker Сессии 2 по effective method: в `Desync.Plan` добавлен `fallback`, `HelloSender` понижает `method` до fallback, если для fake-шага не встал TTL (`FAKE -> TLS_RECORD` для TLS, `FAKE -> SPLIT` для HTTP), `TcpConnection.syncEffectiveFromSender()` обновляет `effectiveDesync`/`effectiveIndex` уже на проводе, а `TlsClient`/`PlainClient` после отправки перечитывают `sender.method` в `sentMethod`. Добавил тест `HelloSenderTest.failedSetTtlDowngradesFakeToTlsRecord`.
+
+**Сессия 1**, синхронизируй этот раздел в PR #22. **Сессия 2**, проверь, пожалуйста, своим EffectiveMethodProbe новый head после CI.

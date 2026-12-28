@@ -74,10 +74,13 @@ public enum Desync {
     /** Готовый план отправки и способ, который этими шагами реально применяется. */
     static final class Plan {
         final Desync method;
+        /** Что считать применённым способом, если подделку на проводе поставить не удалось. */
+        final Desync fallback;
         final List<Step> steps;
 
-        private Plan(Desync method, List<Step> steps) {
+        private Plan(Desync method, Desync fallback, List<Step> steps) {
             this.method = method;
+            this.fallback = fallback;
             this.steps = steps;
         }
     }
@@ -111,7 +114,7 @@ public enum Desync {
 
     /** То же, но с измеренным TTL для подделки; 0 — неизвестен. */
     Plan plan(byte[] b, ClientHello hello, int measuredTtl) {
-        if (this == NONE) return new Plan(NONE, plan(b, 0, 0, null, 0));
+        if (this == NONE) return new Plan(NONE, NONE, plan(b, 0, 0, null, 0));
         int ttl = measuredTtl == 0 || this == FAKE_FAR ? fakeTtl : measuredTtl;
         boolean records = this != SPLIT && this != URGENT && this != URGENT_PIECES
                 && this != MIXED_DISORDER;
@@ -124,14 +127,14 @@ public enum Desync {
         List<Step> steps = plan(all, hello.nameAt, at, fake, ttl);
         // Подделку удаётся собрать не для всякого короткого ClientHello: в этом случае шагами
         // уходит разрезанный на записи поток, и именно TLS_RECORD должен попасть в память.
-        return new Plan(fakeHost != null && fake == null ? TLS_RECORD : this, steps);
+        return new Plan(fakeHost != null && fake == null ? TLS_RECORD : this, TLS_RECORD, steps);
     }
 
     /** То же для запроса HTTP. Записей TLS в нём нет, поэтому TLS_RECORD не отличается от SPLIT. */
     Plan planHttp(byte[] request, int nameAt, int splitAt) {
         int safeNameAt = clamp(nameAt, 0, request.length);
         int safeSplitAt = clamp(splitAt, safeNameAt, request.length);
-        if (request.length <= 1) return new Plan(NONE, plan(request, 0, 0, null, 0));
+        if (request.length <= 1) return new Plan(NONE, NONE, plan(request, 0, 0, null, 0));
         byte[] fake = null;
         if (fakeHost != null) {
             fake = new byte[request.length - 1];
@@ -141,7 +144,7 @@ public enum Desync {
             System.arraycopy(start, 0, fake, 0, Math.min(start.length, fake.length));
         }
         List<Step> steps = plan(request, safeNameAt, safeSplitAt, fake, fakeTtl);
-        return new Plan(fakeHost != null && fake == null ? SPLIT : this, steps);
+        return new Plan(fakeHost != null && fake == null ? SPLIT : this, SPLIT, steps);
     }
 
     private static int clamp(int value, int min, int max) {

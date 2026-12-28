@@ -37,6 +37,7 @@ final class PlainClient extends Wire {
         sender = new HelloSender(channel, control, plan);
         sentMethod = plan.method;
         send(sender);
+        sentMethod = sender.method; // HelloSender мог понизить способ уже на проводе
     }
 
     @Override

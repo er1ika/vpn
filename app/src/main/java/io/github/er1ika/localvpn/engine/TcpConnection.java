@@ -510,6 +510,16 @@ final class TcpConnection implements VpnEngine.Selectable {
         return effectiveDesync != null ? effectiveDesync : desync;
     }
 
+    /** HelloSender мог понизить способ уже на проводе (например, не встал TTL для fake). */
+    private void syncEffectiveFromSender() {
+        if (sender == null || sender.method == null || sender.method == effectiveDesync) return;
+        effectiveDesync = sender.method;
+        if (isAuto()) {
+            int index = StrategyMemory.indexOf(sender.method);
+            if (index >= 0) effectiveIndex = index;
+        }
+    }
+
     private boolean isAuto() {
         return engine.config.desync == null;
     }
@@ -540,7 +550,9 @@ final class TcpConnection implements VpnEngine.Selectable {
             repeatedPrefix = null;
         }
         if (sender == null) return;
-        if (sender.advance()) {
+        boolean more = sender.advance();
+        syncEffectiveFromSender();
+        if (more) {
             senderAt = now + HelloSender.PAUSE_MS;
             engine.wakeAt(senderAt);
             return;
