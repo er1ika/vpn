@@ -62,7 +62,14 @@ final class AndroidTun implements TunDevice {
     @Override
     public void close() throws IOException {
         if (!closed.compareAndSet(false, true)) return;
-        stopWriter.close();
-        tun.close(); // после этого Android убирает VPN
+        try {
+            stopWriter.close();
+        } finally {
+            try {
+                stopReader.close();
+            } finally {
+                tun.close(); // после этого Android убирает VPN
+            }
+        }
     }
 }

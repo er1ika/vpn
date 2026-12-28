@@ -82,8 +82,9 @@ final class MethodStore implements StrategyStore {
         if (desync == null) {
             editor.remove(key);
         } else {
-            if (prefs.getAll().size() >= MAX_ENTRIES) {
-                editor.clear().putInt(VERSION_KEY, VERSION).putLong(UPDATE_KEY, packageUpdateTime);
+            if (prefs.getAll().size() >= MAX_ENTRIES && !prefs.contains(key)) {
+                // Не стираем все подобранные способы из-за одного нового сайта.
+                return;
             }
             editor.putString(key, desync.name());
         }
@@ -95,6 +96,7 @@ final class MethodStore implements StrategyStore {
         // Приложение исключено из VPN, поэтому видит здесь настоящую сеть.
         ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
         Network active = connectivity.getActiveNetwork();
+        if (active == null) return ""; // сеть еще не появилась или уже исчезла
         NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(active);
         if (capabilities != null
                 && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {

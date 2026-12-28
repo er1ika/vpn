@@ -214,7 +214,13 @@ public final class VpnEngine {
     private void run() {
         try {
             while (running) {
-                for (Runnable task; (task = tasks.poll()) != null; ) task.run();
+                for (Runnable task; (task = tasks.poll()) != null; ) {
+                    try {
+                        task.run();
+                    } catch (RuntimeException e) {
+                        unexpected(e); // один callback не должен останавливать весь туннель
+                    }
+                }
                 long now = now();
                 Packet p;
                 for (int i = 0; i < QUEUED_PACKETS && (p = inbox.poll()) != null; i++) {
@@ -445,8 +451,8 @@ public final class VpnEngine {
         }
     }
 
-    void remove(FlowKey key) {
-        tcp.remove(key);
+    void remove(FlowKey key, TcpConnection connection) {
+        tcp.remove(key, connection); // старый flow не должен удалить уже новый с тем же портом
         connections = tcp.size();
     }
 
@@ -464,6 +470,7 @@ public final class VpnEngine {
     }
 
     static void closeQuietly(Closeable c) {
+        if (c == null) return;
         try {
             c.close();
         } catch (IOException ignored) {

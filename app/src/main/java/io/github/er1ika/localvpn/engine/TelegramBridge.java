@@ -300,7 +300,8 @@ final class TelegramBridge {
     private Route bestSpare;
     /** Ключ — датацентр, как в {@link Target}. */
     private final Map<Integer, Ready> ready = new HashMap<>();
-    private final java.util.Set<Integer> preparing = new java.util.HashSet<>();
+    /** Датацентр -> поколение сети, для которого начата подготовка. */
+    private final Map<Integer, Integer> preparing = new HashMap<>();
 
     private final Semaphore connecting = new Semaphore(PARALLEL_CONNECTS);
     private final Map<Integer, Dialer.Pace> paces = new ConcurrentHashMap<>();
@@ -355,6 +356,7 @@ final class TelegramBridge {
         failedAt.clear();
         bestSpare = null;
         paces.clear();
+        preparing.clear();
         closeReady();
     }
 
@@ -365,6 +367,7 @@ final class TelegramBridge {
 
     synchronized void close() {
         timer.shutdownNow();
+        preparing.clear();
         closeReady();
         searchers.shutdownNow();
         workers.shutdown(); // соединения закончатся сами, когда движок закроет свои концы
@@ -372,38 +375,63 @@ final class TelegramBridge {
 
     /** Начинает обслуживать соединение и возвращает его конец для движка. */
     SocketChannel open(int serverIp, int serverPort, int datacenter) throws IOException {
-        if (tunnels.get() >= MAX_TUNNELS) throw new IOException("слишком много соединений");
-        SocketChannel[] pair = pair();
-        TelegramTunnel tunnel = new TelegramTunnel(this, pair[1],
-                new Target(serverIp, serverPort, datacenter));
-        tunnels.incrementAndGet();
-        workers.execute(() -> {
+        int current = tunnels.incrementAndGet();
+        if (current > MAX_TUNNELS) {
+            tunnels.decrementAndGet();
+            throw new IOException("слишком много соединений");
+        }
+        SocketChannel[] pair = null;
+        boolean submitted = false;
+        try {
+            pair = pair();
+            TelegramTunnel tunnel = new TelegramTunnel(this, pair[1],
+                    new Target(serverIp, serverPort, datacenter));
             try {
-                tunnel.run();
-            } finally {
+                workers.execute(() -> {
+                    try {
+                        tunnel.run();
+                    } finally {
+                        tunnels.decrementAndGet();
+                    }
+                });
+                submitted = true;
+            } catch (RejectedExecutionException closed) {
+                throw new IOException("Telegram остановлен", closed);
+            }
+            return pair[0];
+        } finally {
+            if (!submitted) {
+                if (pair != null) {
+                    VpnEngine.closeQuietly(pair[0]);
+                    VpnEngine.closeQuietly(pair[1]);
+                }
                 tunnels.decrementAndGet();
             }
-        });
-        return pair[0];
+        }
     }
 
     /** Два связанных сокета внутри телефона. */
     private static SocketChannel[] pair() throws IOException {
         SocketChannel ours = null;
+        SocketChannel other = null;
         try (ServerSocketChannel server = ServerSocketChannel.open()) {
             server.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0));
             ours = SocketChannel.open(server.getLocalAddress());
             while (true) {
-                SocketChannel other = server.accept();
+                other = server.accept();
                 // Порт на миг виден всем приложениям: чужое соединение не принимаем.
                 if (other.getRemoteAddress().equals(ours.getLocalAddress())) {
                     prepare(ours);
                     prepare(other);
-                    return new SocketChannel[] {ours, other};
+                    SocketChannel accepted = other;
+                    other = null; // оба конца перешли вызывающему коду
+                    return new SocketChannel[] {ours, accepted};
                 }
                 other.close();
+                other = null;
             }
         } catch (IOException e) {
+            if (other != null) VpnEngine.closeQuietly(other);
             if (ours != null) VpnEngine.closeQuietly(ours);
             throw e;
         }
@@ -793,24 +821,44 @@ final class TelegramBridge {
         if (route.kind == Kind.DIRECT) return;
         int key = target.datacenter;
         synchronized (this) {
-            if (route.network != network || ready.containsKey(key) || !preparing.add(key)) return;
+            if (route.network != network || ready.containsKey(key) || preparing.containsKey(key)
+                    || timer.isShutdown()) return;
+            preparing.put(key, route.network);
         }
         try {
-            timer.schedule(() -> workers.execute(() -> {
-                TelegramLink link = null;
+            timer.schedule(() -> {
                 try {
-                    if (!isBusy(route)) link = open(route, target);
-                } catch (IOException | RuntimeException e) {
-                    // Обойдёмся: о сбоях пути сообщат настоящие соединения.
+                    workers.execute(() -> {
+                        TelegramLink link = null;
+                        try {
+                            if (isPreparing(key, route) && !isBusy(route)) link = open(route, target);
+                        } catch (IOException | RuntimeException e) {
+                            // Обойдёмся: о сбоях пути сообщат настоящие соединения.
+                        }
+                        keep(key, route, link);
+                    });
+                } catch (RejectedExecutionException closed) {
+                    keep(key, route, null);
                 }
-                keep(key, route, link);
-            }), PREPARE_DELAY_MS, TimeUnit.MILLISECONDS);
+            }, PREPARE_DELAY_MS, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException closed) {
-            // Движок остановлен.
+            keep(key, route, null);
         }
     }
 
+    /** Не даёт отложенной задаче прежней сети открыть соединение уже после reset(). */
+    private synchronized boolean isPreparing(int key, Route route) {
+        Integer expected = preparing.get(key);
+        return expected != null && expected == route.network && route.network == network
+                && !timer.isShutdown();
+    }
+
     private synchronized void keep(int key, Route route, TelegramLink link) {
+        Integer expected = preparing.get(key);
+        if (expected == null || expected != route.network) {
+            if (link != null) link.close(); // подготовка уже началась заново или сеть сменилась
+            return;
+        }
         preparing.remove(key);
         if (link == null) return;
         if (route.network != network || timer.isShutdown()) {

@@ -74,7 +74,8 @@ abstract class TelegramLink implements Closeable {
         byte[] receive() throws IOException {
             buffer.clear();
             int n = channel.read(buffer);
-            return n < 0 ? null : java.util.Arrays.copyOf(buffer.array(), n);
+            if (n < 0) return null;
+            return n == 0 ? NOTHING : java.util.Arrays.copyOf(buffer.array(), n);
         }
 
         @Override
@@ -207,6 +208,7 @@ abstract class TelegramLink implements Closeable {
 
         @Override
         void queue(byte[] data, int off, int length) {
+            if (length == 0) return; // nonblocking read может не принести ни одного байта
             int n = Math.min(length, header.length - headerSize);
             if (n > 0) {
                 System.arraycopy(data, off, header, headerSize, n);

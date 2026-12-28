@@ -161,6 +161,62 @@ public class AddressFinderTest {
     }
 
     @Test
+    public void resetDoesNotReturnAddressFromOldNetwork() throws Exception {
+        byte[] blocked = Packets.intToBytes(EngineConfig.ipToInt("162.159.128.233"));
+        java.util.concurrent.CountDownLatch probeStarted =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseProbe =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean first =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        AddressFinder finder = new AddressFinder(
+                q -> DnsMessage.answer(q, Collections.singletonList(blocked), 60),
+                q -> {
+                    throw new AssertionError("внешний DNS не нужен");
+                }, null, address -> {
+                    if (first.compareAndSet(true, false)) {
+                        probeStarted.countDown();
+                        try {
+                            releaseProbe.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return true;
+                    }
+                    return false;
+                });
+        java.util.concurrent.atomic.AtomicReference<byte[]> result =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread oldResolve = new Thread(() -> {
+            try {
+                result.set(finder.resolve(DnsMessage.query("discord.com")));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        oldResolve.setDaemon(true);
+        try {
+            oldResolve.start();
+            assertTrue(probeStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            finder.reset();
+            releaseProbe.countDown();
+            oldResolve.join(5000);
+            assertFalse(oldResolve.isAlive());
+            if (failure.get() == null) {
+                assertFalse("старый ответ вернулся после смены сети",
+                        Arrays.equals(blocked, DnsMessage.addresses(result.get()).get(0)));
+            } else {
+                assertTrue(failure.get() instanceof IOException);
+            }
+        } finally {
+            releaseProbe.countDown();
+            oldResolve.join(5000);
+        }
+    }
+
+    @Test
     public void relaysAreOnlyForClosedSites() throws Exception {
         for (String host : new String[] {"chatgpt.com", "ab.chatgpt.com", "gemini.google.com"}) {
             assertTrue(host, Relays.covers(host));

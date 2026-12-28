@@ -117,21 +117,35 @@ final class TlsClient extends Wire {
     @Override
     boolean flush() throws IOException {
         outgoing.flip();
-        channel.write(outgoing);
-        outgoing.compact();
+        try {
+            channel.write(outgoing);
+        } finally {
+            outgoing.compact(); // сохраняем непереданные байты даже при ошибке сокета
+        }
         return outgoing.position() == 0;
     }
 
-    private void flush(long timeout) throws IOException {
-        while (!flush()) {
-            if (!await(SelectionKey.OP_WRITE, timeout)) {
+    /** Пытается освободить outgoing; при нулевом timeout просто сообщает, что данных ещё осталось. */
+    private boolean flushPending(long timeout) throws IOException {
+        long deadline = timeout > 0 ? VpnEngine.now() + timeout : 0;
+        while (true) {
+            if (flush()) return true;
+            if (timeout <= 0) return false;
+            long left = deadline - VpnEngine.now();
+            if (left <= 0 || !await(SelectionKey.OP_WRITE, left)) {
                 throw new IOException("сервер не принимает данные");
             }
         }
     }
 
+    private void flush(long timeout) throws IOException {
+        if (!flushPending(timeout)) throw new IOException("сервер не принимает данные");
+    }
+
     @Override
     int read(long timeout) throws IOException {
+        // Ответ на пост-рукопожатие не должен оставаться в outgoing навсегда.
+        if (!flushPending(timeout)) return 0;
         while (true) {
             int n = unwrap(timeout);
             if (n > 0) {
@@ -146,7 +160,7 @@ final class TlsClient extends Wire {
                 runTasks();
             } else if (status == HandshakeStatus.NEED_WRAP) {
                 tls.wrap(EMPTY, outgoing);
-                flush();
+                if (!flushPending(timeout)) return 0;
             }
         }
     }

@@ -113,6 +113,16 @@ public class TelegramTest {
     }
 
     @Test
+    public void shortHeadersAreIgnored() {
+        for (int n = 0; n < Telegram.HEADER; n++) {
+            byte[] header = new byte[n];
+            assertEquals(0, Telegram.framing(header));
+            assertEquals(0, Telegram.datacenter(ip("149.154.161.7"), header));
+        }
+        assertEquals(2, Telegram.datacenter(ip("149.154.167.51"), new byte[0]));
+    }
+
+    @Test
     public void packets() {
         split(Telegram.ABRIDGED, 40, 4, 126 * 4, 127 * 4, 200_000, 8);
         split(Telegram.INTERMEDIATE, 40, 1, 32 * 1024 - 4, 32 * 1024, 200_001, 8);

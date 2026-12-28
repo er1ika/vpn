@@ -160,12 +160,16 @@ public final class LocalVpnService extends VpnService {
 
     private void startEngine() throws IOException {
         Settings settings = new Settings(this);
-        ParcelFileDescriptor descriptor;
+        ParcelFileDescriptor descriptor = null;
         try {
             descriptor = builder(settings).addAddress(EngineConfig.TUN_ADDRESS_6, 126)
                     .addRoute(EngineConfig.ROUTE_6, EngineConfig.ROUTE_6_PREFIX).establish();
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            descriptor = builder(settings).establish(); // на телефоне нет IPv6
+        } catch (IllegalArgumentException | IllegalStateException ignored) {
+            // На телефоне может не быть IPv6; ниже пробуем только IPv4.
+        }
+        if (descriptor == null) {
+            // establish() может вернуть null, а не бросить исключение, если IPv6 не поддержан.
+            descriptor = builder(settings).establish();
         }
         if (descriptor == null) throw new IOException(getString(R.string.error_no_permission));
         AndroidTun tun = new AndroidTun(descriptor);
@@ -211,7 +215,9 @@ public final class LocalVpnService extends VpnService {
         Settings.Dns dns = settings.dns();
         Relays relays = settings.relays() ? new Relays() : null;
         DnsResolver system = new PlainDnsResolver(() -> {
-            LinkProperties link = connectivity.getLinkProperties(network.get());
+            Network current = network.get();
+            if (current == null) return Collections.emptyList();
+            LinkProperties link = connectivity.getLinkProperties(current);
             return link == null ? Collections.emptyList() : link.getDnsServers();
         });
         if (dns == Settings.Dns.SYSTEM) return new AddressFinder(system, relays);

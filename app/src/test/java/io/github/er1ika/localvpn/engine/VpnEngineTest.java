@@ -3,6 +3,7 @@ package io.github.er1ika.localvpn.engine;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -139,6 +140,63 @@ public class VpnEngineTest {
             ((DnsService) dnsField.get(engine)).clearCache();
             while ((task = tasks.poll()) != null) task.run();
             assertEquals("устаревший ответ записан в TUN", 0, tun.writes.get());
+        } finally {
+            engine.stop();
+            ((Selector) selectorField.get(engine)).close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void failingTaskDoesNotStopEngine() throws Exception {
+        VpnEngine engine = newEngine(new PacketTun());
+        Field running = VpnEngine.class.getDeclaredField("running");
+        running.setAccessible(true);
+        running.setBoolean(engine, true);
+        Field tasksField = VpnEngine.class.getDeclaredField("tasks");
+        tasksField.setAccessible(true);
+        Queue<Runnable> tasks = (Queue<Runnable>) tasksField.get(engine);
+        Runnable task;
+        while ((task = tasks.poll()) != null) task.run();
+        AtomicInteger finished = new AtomicInteger();
+        tasks.add(() -> {
+            throw new RuntimeException("сбой одного callback");
+        });
+        tasks.add(() -> {
+            finished.incrementAndGet();
+            engine.stop();
+        });
+        Field selectorField = VpnEngine.class.getDeclaredField("selector");
+        selectorField.setAccessible(true);
+        try {
+            Method run = VpnEngine.class.getDeclaredMethod("run");
+            run.setAccessible(true);
+            run.invoke(engine);
+            assertEquals(1, finished.get());
+        } finally {
+            engine.stop();
+            ((Selector) selectorField.get(engine)).close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void oldConnectionCannotRemoveReplacement() throws Exception {
+        VpnEngine engine = newEngine(new PacketTun());
+        Field selectorField = VpnEngine.class.getDeclaredField("selector");
+        selectorField.setAccessible(true);
+        try {
+            FlowKey key = new FlowKey(1, 1000, 2, 443);
+            TcpConnection old = new TcpConnection(engine, key);
+            TcpConnection replacement = new TcpConnection(engine, key);
+            Field tcpField = VpnEngine.class.getDeclaredField("tcp");
+            tcpField.setAccessible(true);
+            Map<FlowKey, TcpConnection> tcp = (Map<FlowKey, TcpConnection>) tcpField.get(engine);
+            tcp.put(key, replacement);
+            old.close();
+            assertSame(replacement, tcp.get(key));
+            replacement.close();
+            assertFalse(tcp.containsKey(key));
         } finally {
             engine.stop();
             ((Selector) selectorField.get(engine)).close();

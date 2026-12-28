@@ -835,6 +835,6 @@ final class TcpConnection implements VpnEngine.Selectable {
         if (channel != null) VpnEngine.closeQuietly(channel);
         unacked.clear();
         toServer.clear();
-        engine.remove(key);
+        engine.remove(key, this);
     }
 }

@@ -173,6 +173,7 @@ public final class AddressFinder implements DnsResolver {
         reachable.clear();
         found.clear();
         resolver.reset();
+        if (worldwide != resolver) worldwide.reset();
         if (relays != null) relays.reset();
     }
 
@@ -192,14 +193,20 @@ public final class AddressFinder implements DnsResolver {
         long ownGeneration = generation.get();
         String host = DnsMessage.addressQuestion(query);
         if (host != null && TELEGRAM_SITES.contains(host)) {
+            checkGeneration(ownGeneration);
             return answer(query, Collections.singletonList(
                     Packets.intToBytes(Telegram.SPARE_WEBSITE)));
         }
         if (host != null && relays != null && Relays.covers(host)) {
             List<byte[]> addresses = relay(query, ownGeneration);
+            checkGeneration(ownGeneration);
             if (!addresses.isEmpty()) return answer(query, addresses);
         }
-        if (host == null || !covers(host)) return resolver.resolve(query);
+        if (host == null || !covers(host)) {
+            byte[] response = resolver.resolve(query);
+            checkGeneration(ownGeneration);
+            return response;
+        }
         String source = sourceFor(host);
         Checked<byte[]> known = found.get(source);
         if (known != null && known.fresh(ownGeneration) && known.value.length > 0) {
@@ -209,9 +216,11 @@ public final class AddressFinder implements DnsResolver {
         IOException failure = null;
         try {
             response = resolver.resolve(query);
+            checkGeneration(ownGeneration);
             List<byte[]> addresses = DnsMessage.addresses(response);
             if (!addresses.isEmpty()) {
                 List<byte[]> live = reachable(addresses, ownGeneration);
+                checkGeneration(ownGeneration);
                 if (!live.isEmpty()) return answer(query, live);
             }
         } catch (IOException e) {
@@ -220,9 +229,14 @@ public final class AddressFinder implements DnsResolver {
             failure = e;
         }
         byte[] other = findOther(source, ownGeneration);
+        checkGeneration(ownGeneration);
         if (other.length > 0) return answer(query, withAlternatives(other, source));
         if (response != null) return response;
         throw failure == null ? new IOException("DNS не дал адреса") : failure;
+    }
+
+    private void checkGeneration(long expected) throws IOException {
+        if (generation.get() != expected) throw new IOException("сеть изменилась");
     }
 
     /** Отвечающие посредники; пусто — без них. */
@@ -363,10 +377,11 @@ public final class AddressFinder implements DnsResolver {
     }
 
     /** Не даём завершившейся задаче прежней сети перезаписать результат новой. */
-    private static <T> void putIfNewer(Map<String, Checked<T>> map, String key,
-            Checked<T> value) {
-        map.compute(key, (k, existing) -> existing != null
-                && existing.generation > value.generation ? existing : value);
+    private <T> void putIfNewer(Map<String, Checked<T>> map, String key, Checked<T> value) {
+        map.compute(key, (k, existing) -> {
+            if (generation.get() != value.generation) return existing; // reset уже очистил кэш
+            return existing != null && existing.generation > value.generation ? existing : value;
+        });
     }
 
     /** Следующий готовый результат; null — попытка не удалась или время вышло. */
