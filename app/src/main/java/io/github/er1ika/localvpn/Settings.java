@@ -71,7 +71,19 @@ final class Settings {
     }
 
     Dns dns() {
-        return Dns.valueOf(prefs.getString(DNS, Dns.AUTO.name()));
+        try {
+            return parseDns(prefs.getString(DNS, Dns.AUTO.name()));
+        } catch (RuntimeException invalid) {
+            return Dns.AUTO;
+        }
+    }
+
+    static Dns parseDns(String value) {
+        try {
+            return Dns.valueOf(value);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            return Dns.AUTO; // повреждённая настройка не должна ронять ни экран, ни сервис
+        }
     }
 
     void setDns(Dns value) {
@@ -79,7 +91,19 @@ final class Settings {
     }
 
     Mode mode() {
-        return Mode.valueOf(prefs.getString(MODE, Mode.AUTO.name()));
+        try {
+            return parseMode(prefs.getString(MODE, Mode.AUTO.name()));
+        } catch (RuntimeException invalid) {
+            return Mode.AUTO;
+        }
+    }
+
+    static Mode parseMode(String value) {
+        try {
+            return Mode.valueOf(value);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            return Mode.AUTO;
+        }
     }
 
     void setMode(Mode value) {

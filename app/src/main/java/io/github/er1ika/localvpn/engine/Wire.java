@@ -14,6 +14,8 @@ abstract class Wire implements Closeable {
     private final Selector selector;
     /** Полученное последним вызовом {@link #read}. */
     ByteBuffer plain;
+    /** Способ, которым реально отправили рукопожатие или запрос; null — ещё не отправляли. */
+    Desync sentMethod;
 
     Wire(SocketChannel channel, Selector selector) throws IOException {
         this.channel = channel;

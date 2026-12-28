@@ -30,8 +30,12 @@ final class PlainClient extends Wire {
     void request(byte[] request, String host, long timeout) throws IOException {
         if (sender != null) sender.close(); // запрос повторяется
         int nameAt = new String(request, StandardCharsets.US_ASCII).indexOf(host);
-        sender = new HelloSender(channel, control,
-                desync.planHttp(request, nameAt, nameAt + host.length() / 2));
+        // Имени в запросе может не быть (повтор с другим именем): резать негде — шлём как есть.
+        Desync.Plan plan = nameAt >= 0
+                ? desync.planHttp(request, nameAt, nameAt + host.length() / 2)
+                : Desync.NONE.planHttp(request, 0, request.length / 2);
+        sender = new HelloSender(channel, control, plan);
+        sentMethod = plan.method;
         send(sender);
     }
 

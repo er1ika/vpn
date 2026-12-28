@@ -12,7 +12,8 @@ import java.util.Queue;
 
 /**
  * Отправляет ClientHello по шагам {@link Desync.Step}. Сам не ждёт: пока {@link #advance} возвращает
- * true, вызывающий должен повторить вызов через {@link #PAUSE_MS}.
+ * true, вызывающий должен повторить вызов через {@link #PAUSE_MS} — либо нужна пауза после шага с
+ * чужим TTL, либо шаг записался не полностью и нужно дослать остаток.
  *
  * <p>Подделка не требует root. sendfile() не копирует данные, а ставит в очередь TCP ссылку на
  * страницы файла. Когда пакет уже ушёл, меняем содержимое файла — и повторная передача, которую ядро
@@ -30,19 +31,47 @@ final class HelloSender {
     /** null, если платформа ничего из этого не умеет. */
     private final SocketControl control;
     private final Queue<Desync.Step> steps;
+    /** Способ, который реально применяется этими шагами; null для пошаговых конструкторов. */
+    final Desync method;
     /** Шаг, после которого нужно вернуть всё как было. */
     private Desync.Step unfinished;
     /** Открыт до закрытия: ядро ссылается на его страницы, пока сервер не подтвердит данные. */
     private RandomAccessFile file;
+    /** Остаток обычного шага, не поместившегося в буфер сокета с первой попытки. */
+    private ByteBuffer pendingData;
+    private Desync.Step pendingStep;
+    private boolean pendingLost;
 
     HelloSender(SocketChannel channel, SocketControl control, List<Desync.Step> steps) {
-        this.channel = channel;
-        this.control = control;
-        this.steps = new ArrayDeque<>(steps);
+        this(channel, control, new ArrayDeque<>(steps), null);
     }
 
-    /** Возвращает true, если нужна пауза, и false, если всё отправлено. */
+    HelloSender(SocketChannel channel, SocketControl control, Desync.Plan plan) {
+        this(channel, control, new ArrayDeque<>(plan.steps), plan.method);
+    }
+
+    private HelloSender(SocketChannel channel, SocketControl control, Queue<Desync.Step> steps,
+            Desync method) {
+        this.channel = channel;
+        this.control = control;
+        this.steps = steps;
+        this.method = method;
+    }
+
+    /** Возвращает true, если нужна пауза или повтор, и false, если всё отправлено. */
     boolean advance() throws IOException {
+        if (pendingData != null) {
+            if (!writePending()) return true;
+            Desync.Step done = pendingStep;
+            boolean lost = pendingLost;
+            pendingData = null;
+            pendingStep = null;
+            pendingLost = false;
+            if (lost) {
+                unfinished = done;
+                return true;
+            }
+        }
         if (unfinished != null) {
             if (unfinished.fake != null) writeFile(unfinished.data);
             control.setTtl(channel, NORMAL_TTL);
@@ -50,10 +79,15 @@ final class HelloSender {
         }
         for (Desync.Step step; (step = steps.poll()) != null; ) {
             boolean lost = step.ttl != 0 && changeTtl(step.ttl);
-            if (lost) unfinished = step;
-            if (lost && step.fake != null) sendFake(step.fake);
-            else if (step.urgent && control != null) sendUrgent(step.data);
-            else write(step.data);
+            if (lost && step.fake != null) {
+                unfinished = step;
+                sendFake(step);
+            } else if (step.urgent && control != null) {
+                if (lost) unfinished = step;
+                sendUrgent(step.data);
+            } else if (!writeStep(step, lost)) {
+                return true;
+            }
             if (lost) return true;
         }
         return false;
@@ -69,11 +103,25 @@ final class HelloSender {
         }
     }
 
-    private void write(byte[] data) throws IOException {
-        // Соединение только что открыто, и его буфер пуст: ClientHello помещается целиком.
-        if (channel.write(ByteBuffer.wrap(data)) != data.length) {
-            throw new IOException("ClientHello не поместился в буфер");
+    /** Пишет шаг; false — остаток досылается следующим вызовом advance(). */
+    private boolean writeStep(Desync.Step step, boolean lost) throws IOException {
+        ByteBuffer buffer = ByteBuffer.wrap(step.data);
+        channel.write(buffer);
+        if (!buffer.hasRemaining()) {
+            if (lost) unfinished = step;
+            return true;
         }
+        pendingData = buffer;
+        pendingStep = step;
+        pendingLost = lost;
+        return false;
+    }
+
+    private boolean writePending() throws IOException {
+        while (pendingData.hasRemaining()) {
+            if (channel.write(pendingData) == 0) return false;
+        }
+        return true;
     }
 
     private void sendUrgent(byte[] data) throws IOException {
@@ -82,16 +130,20 @@ final class HelloSender {
         control.sendUrgent(channel, extended);
     }
 
-    private void sendFake(byte[] fake) throws IOException {
+    private void sendFake(Desync.Step step) throws IOException {
         File path = File.createTempFile("hello", null, control.temporaryDirectory());
         try {
             file = new RandomAccessFile(path, "rw");
         } finally {
             path.delete(); // открытый файл продолжает существовать без имени
         }
-        writeFile(fake);
-        if (file.getChannel().transferTo(0, fake.length, channel) != fake.length) {
-            throw new IOException("подделка не поместилась в буфер");
+        writeFile(step.fake);
+        FileChannel source = file.getChannel();
+        long sent = 0;
+        while (sent < step.fake.length) {
+            long n = source.transferTo(sent, step.fake.length - sent, channel);
+            if (n <= 0) break;
+            sent += n;
         }
     }
 
@@ -104,5 +156,7 @@ final class HelloSender {
     void close() {
         if (file != null) VpnEngine.closeQuietly(file);
         file = null;
+        pendingData = null;
+        pendingStep = null;
     }
 }

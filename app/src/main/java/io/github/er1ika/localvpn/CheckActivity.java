@@ -149,6 +149,7 @@ public final class CheckActivity extends Activity {
 
     private void start() {
         button.setEnabled(false);
+        working = null; // способ из прошлого запуска мог перестать работать в другой сети
         known = store.load(); // заодно определяет текущую сеть
         conditions = store.network() + "|" + settings.fingerprint() + "|";
         ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);

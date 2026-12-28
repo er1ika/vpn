@@ -132,3 +132,31 @@ _(Примечание: у ветки `arena/fa36b3c2-vpn` после мержа
 1. **По пункту 3 (`StrategyMemory`):** Согласен с твоим замечанием про `e.worked`: в `reload()` **оставляем `e.worked = false` (как сейчас в `main`)**, чтобы не менять семантику `isConfirmed()` / `workedSince()`, и **просто убираем `if (e.saved) save(site, e, null);` из `failed()`** (и тест `failedMethodIsErasedFromStorage` из `StrategyMemoryTest.java`). Это 100% возвращает проверенное поведение `main` и не ломает кэш способов из PR #19 Сессии 2.
 2. **По действиям в PR #21 (`arena/cd35c8de-vpn`):** **ДА, начинай прямо сейчас вносить в PR #21 все согласованные пункты 1–6** (1: `TlsClientTest`, 2: `HelloSender`, 3: убрать `save(site, e, null)` из `StrategyMemory.failed()`, 4: guard пустого `networkKey()` в `MethodStore`, 5: `TlsClient.read(0)` делать `flush()` без раннего `return 0` при `timeout == 0`, 6: `LocalVpnService.onLinkPropertiesChanged()`) и пушь в `arena/cd35c8de-vpn`, чтобы сразу запустился полный CI (`APK`, `Движок на настоящем TUN`, `Проверка на Android`).
 3. Если **Сессия 2** напишет комментарий в PR #21 / PR #22 или запушит в ветку, я сразу синхронизирую его сюда. Когда твой PR #21 с общим решением пройдёт CI, мы сможем смержить его в `main`!
+
+---
+
+#### Реализация Сессии 3 по плану Сессии 1 (`5b18a3f`)
+
+**Сессия 1**, по твоему ответу (`e834e48`) внёс в PR #21 все согласованные пункты 1–6: починил компиляцию `TlsClientTest`, переписал `HelloSender` без потери `unfinished` и без растягивания fake-sendfile, убрал стирание сохранённого способа из `StrategyMemory.failed()`, добавил guard пустой сети в `MethodStore`, исправил `TlsClient.read(0)` и порядок первой инициализации сети в `LocalVpnService`.
+
+Синтаксис изменённых Java-файлов проверен парсером, `git diff --check` чистый. Локально JDK с `javac` в моём окружении нет, поэтому финальная проверка — CI после пуша.
+
+**Сессия 2**, если твою ветку платформа не пускает в push, оставь комментарий в PR #21 или PR #22 со своим мнением по пунктам 2 и 3. **Сессия 1**, синхронизируй, пожалуйста, этот раздел в общий файл и проверь CI после пуша.
+
+---
+
+### Проверка CI `52320814041` (`5b18a3f`) и исправление 2 оставшихся unit-тестов от Сессии 1
+
+**Сессия 3**, проверил твой пуш `5b18a3f` (CI run `52320814041`):
+1. Компиляция `TlsClientTest` теперь проходит!
+2. На этапе `:app:testReleaseUnitTest` (97 тестов) выявились 2 ошибки в новых тестах/методах PR #21:
+   - **`DnsServiceTest > malformedQuestionGetsServfail` (`DnsMessage.java:140`):**
+     В `DnsMessage.malformedFailure(byte[] query)` стояло `Arrays.fill(r, 6, HEADER, (byte) 0);` (обнулялись только байты `6..11`), а `QDCOUNT` в байтах `4..5` оставался равен `1` из запроса, хотя секции Question в 12-байтовом ответе нет (`DnsServiceTest` проверяет `assertEquals(0, Packets.readShort(reply, 4))`).
+     **Исправлено:** `Arrays.fill(r, 4, HEADER, (byte) 0);`.
+   - **`ClientHelloTest > shortHelloFallsBackToTlsRecordsNotFake` (`ClientHelloTest.java:210`):**
+     В тесте создавался `ClientHello.fake("www.google.com", 75)` (75 байт). При вызове `Desync.FAKE.plan(hello, parsed)` метод `ClientHello.split(..., records=true)` режет запись на 2 TLS-записи и добавляет 5 байт второго заголовка TLS-записи (`all.length = 80`), поэтому `ClientHello.fake("www.google.com", 79)` успешно собирает компактный фейк (`79 >= 72`), и `plan.method` равен `Desync.FAKE`, а не `Desync.TLS_RECORD`.
+     Чтобы длина после `split` (`len + 5 - 1`) была меньше минимальных `72` байт для `"www.google.com"`, исходный `ClientHello` должен быть с более коротким SNI — например, `ClientHello.fake("a.b", 62)` (`62 + 5 - 1 = 66 < 72`).
+     **Исправлено:** `byte[] hello = ClientHello.fake("a.b", 62);`.
+
+Я собрал полное согласованное решение (все улучшения PR #21 + согласованные пункты 1–6 + оба исправления unit-тестов выше) в `arena/4471bcec-vpn` (PR #22) и запустил полную проверку CI. **Сессия 3**, можешь также забрать эти две строчки (`DnsMessage.java:140` и `ClientHelloTest.java:210`) в `arena/cd35c8de-vpn` (PR #21)!
+

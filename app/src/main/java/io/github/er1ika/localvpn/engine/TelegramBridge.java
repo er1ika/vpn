@@ -662,10 +662,12 @@ final class TelegramBridge {
             tried[method] = true;
             Quality quality = Quality.NONE;
             try (TelegramLink link = open(route, Target.main(route.number), method)) {
+                if (link.method >= 0) method = link.method; // способ мог оказаться запасным
                 quality = ask(link, enough, () -> answered.accept(route));
                 if (quality == Quality.NONE && weak < 0) break;
             } catch (Interference e) {
                 if (Thread.currentThread().isInterrupted()) return Quality.NONE;
+                method = e.method;
                 if (weak < 0) {
                     if (site != null) {
                         method = strategies.failed(site, method);
@@ -866,12 +868,17 @@ final class TelegramBridge {
             return;
         }
         Ready r = new Ready(route, link);
+        try {
+            timer.schedule(() -> {
+                synchronized (this) {
+                    if (ready.remove(key, r)) link.close();
+                }
+            }, READY_MS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException closed) {
+            link.close();
+            return;
+        }
         ready.put(key, r);
-        timer.schedule(() -> {
-            synchronized (this) {
-                if (ready.remove(key, r)) link.close();
-            }
-        }, READY_MS, TimeUnit.MILLISECONDS);
     }
 
     /** Для путей без общего имени сервиса память способа не используется. */
@@ -885,7 +892,7 @@ final class TelegramBridge {
         int method = methodFor(site);
         try {
             TelegramLink link = open(route, target, method);
-            if (site != null) strategies.worked(site, method);
+            if (site != null) strategies.worked(site, link.method);
             return link;
         } catch (IOException first) {
             if (route.domain == null) throw first;
@@ -896,7 +903,7 @@ final class TelegramBridge {
                 if (isPaused(spare)) continue;
                 try {
                     TelegramLink link = open(spare, target, method);
-                    if (site != null) strategies.worked(site, method);
+                    if (site != null) strategies.worked(site, link.method);
                     return link;
                 } catch (IOException ignored) {
                     if (++tried >= 2) break;
@@ -955,16 +962,24 @@ final class TelegramBridge {
         } catch (IOException e) {
             if (wire != null) wire.close();
             VpnEngine.closeQuietly(channel);
-            throw new Interference(index, e);
+            throw new Interference(sentIndex(wire, index), e);
         }
         if (status == 101) {
-            link.method = index;
+            link.method = sentIndex(wire, index);
             return link;
         }
         link.close();
         IOException refused = new IOException("HTTP " + status);
         // Без TLS так отвечает и сам фильтр: страницей о блокировке. Но не кодом «сервер занят».
-        throw route.kind == Kind.SPARE_HTTP && status < 500 ? new Interference(index, refused) : refused;
+        throw route.kind == Kind.SPARE_HTTP && status < 500
+                ? new Interference(sentIndex(wire, index), refused) : refused;
+    }
+
+    /** Индекс способа, которым реально ушло рукопожатие, или запрошенный, если не ушло. */
+    private static int sentIndex(Wire wire, int requested) {
+        int sent = wire == null || wire.sentMethod == null
+                ? -1 : StrategyMemory.indexOf(wire.sentMethod);
+        return sent >= 0 ? sent : requested;
     }
 
     /** Подключается к веб-входу. */

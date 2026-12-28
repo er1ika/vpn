@@ -135,7 +135,7 @@ public class TelegramTest {
         int name = request.indexOf("kws2");
         for (Desync desync : Desync.values()) {
             StringBuilder sent = new StringBuilder();
-            for (Desync.Step step : desync.planHttp(request.getBytes(), name, name + 9)) {
+            for (Desync.Step step : desync.planHttp(request.getBytes(), name, name + 9).steps) {
                 sent.append(new String(step.data));
                 if (step.fake != null) assertEquals(step.data.length, step.fake.length);
             }

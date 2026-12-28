@@ -1,7 +1,7 @@
 package io.github.er1ika.localvpn.engine;
 
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -18,8 +18,15 @@ final class Ipv6 {
     /** Соединения с этим адресом движок отклоняет. */
     private static final int REFUSED = EngineConfig.ipToInt(EngineConfig.DNS_ADDRESS);
 
+    static final int MAX_ADDRESSES = 1024;
+
     /** Полный переведённый поток; value — исходные IPv6-адреса приложения и сервера. */
-    private final Map<Key, byte[]> addresses = new HashMap<>();
+    private final Map<Key, byte[]> addresses = new LinkedHashMap<Key, byte[]>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Key, byte[]> eldest) {
+            return size() > MAX_ADDRESSES;
+        }
+    };
 
     /** Обратный пакет содержит переведённые адреса, поэтому ключ строится по ним же. */
     private static final class Key {

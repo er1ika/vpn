@@ -83,7 +83,12 @@ final class DnsService {
 
     void handle(byte[] query, Reply reply) {
         int questionEnd = DnsMessage.questionEnd(query);
-        if (questionEnd < 0) return;
+        if (questionEnd < 0) {
+            // Молчание здесь заставляет приложение ждать собственного тайм-аута.
+            queries++;
+            reply.send(DnsMessage.malformedFailure(query), currentGeneration());
+            return;
+        }
         queries++;
         int type = DnsMessage.questionType(query, questionEnd);
         // Туннель работает по IPv4. Записи HTTPS скрываем из-за ключей ECH: соединения с ECH сами
@@ -238,5 +243,6 @@ final class DnsService {
 
     void close() {
         workers.shutdownNow();
+        resolver.close();
     }
 }
