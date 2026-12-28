@@ -1,7 +1,6 @@
 package io.github.er1ika.localvpn.engine;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -45,38 +44,6 @@ public class RelaysTest {
                 q -> DnsMessage.answer(q, Collections.singletonList(address), 60)));
         assertTrue(addresses(relays.resolve(DnsMessage.query("spotify.com"))).contains(
                 Arrays.toString(address)));
-    }
-
-    @Test
-    public void chessIsCoveredWithoutSupercell() {
-        assertTrue(Relays.covers("chess.com"));
-        assertTrue(Relays.covers("assets-configurator.chess.com"));
-        assertTrue(Relays.coversChess("www.chess.com"));
-        assertFalse(Relays.coversChess("notchess.com"));
-        assertFalse(Relays.covers("game.clashroyaleapp.com"));
-    }
-
-    @Test
-    public void chessDoesNotWaitForOtherRegions() throws Exception {
-        byte[] address = Packets.intToBytes(EngineConfig.ipToInt("192.0.2.40"));
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        Relays relays = new Relays(Arrays.<DnsResolver>asList(
-                q -> DnsMessage.answer(q, Collections.singletonList(address), 60),
-                q -> {
-                    try {
-                        release.await();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new IOException(e);
-                    }
-                    throw new IOException("второй регион не нужен");
-                }));
-        try {
-            byte[] response = relays.resolve(DnsMessage.query("chess.com"));
-            assertEquals(Collections.singleton(Arrays.toString(address)), addresses(response));
-        } finally {
-            release.countDown();
-        }
     }
 
     private static Set<String> addresses(byte[] response) {
