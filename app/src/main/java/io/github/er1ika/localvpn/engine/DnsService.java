@@ -17,6 +17,11 @@ final class DnsService {
     interface Reply {
         /** Может прийти из любого потока. */
         void send(byte[] response);
+
+        /** Тот же ответ с поколением сети, к которому он относится. */
+        default void send(byte[] response, long generation) {
+            send(response);
+        }
     }
 
     private static final int TYPE_AAAA = 28;
@@ -84,7 +89,7 @@ final class DnsService {
         // Туннель работает по IPv4. Записи HTTPS скрываем из-за ключей ECH: соединения с ECH сами
         // по себе блокируются, а обычные движок умеет маскировать.
         if (type == TYPE_AAAA || type == TYPE_HTTPS || type == TYPE_SVCB) {
-            reply.send(DnsMessage.empty(query, questionEnd));
+            reply.send(DnsMessage.empty(query, questionEnd), currentGeneration());
             return;
         }
         String key = DnsMessage.key(query, questionEnd);
@@ -95,11 +100,11 @@ final class DnsService {
             // не оставляет worker'у возможность записать или отправить ответ прежней сети.
             byte[] cached = fromCache(key, query, 0);
             if (cached != null) {
-                reply.send(cached);
+                reply.send(cached, generation);
                 return;
             }
             byte[] stale = fromCache(key, query, STALE_SECONDS);
-            if (stale != null) reply.send(stale);
+            if (stale != null) reply.send(stale, generation);
             waiting = pending.get(key);
             boolean asked = waiting != null;
             if (!asked) pending.put(key, waiting = new ArrayList<>());
@@ -127,7 +132,7 @@ final class DnsService {
                 if (w.generation != generation) continue;
                 byte[] own = response.clone();
                 Packets.writeShort(own, 0, Packets.readShort(w.query, 0));
-                w.reply.send(own);
+                w.reply.send(own, generation);
             }
         }
     }

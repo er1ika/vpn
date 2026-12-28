@@ -41,17 +41,22 @@ public class VpnEngineTest {
     }
 
     private static VpnEngine newEngine(PacketTun tun) throws IOException {
-        return new VpnEngine(tun, new EngineConfig(null, true, false), q -> {
+        return newEngine(tun, q -> {
             throw new IOException("DNS не используется в этом тесте");
-        }, null, new StrategyStore() {
-            @Override
-            public Map<String, Desync> load() {
-                return new HashMap<>();
-            }
+        });
+    }
 
-            @Override
-            public void save(String site, Desync desync) {}
-        }, cause -> {});
+    private static VpnEngine newEngine(PacketTun tun, DnsResolver resolver) throws IOException {
+        return new VpnEngine(tun, new EngineConfig(null, true, false), resolver, null,
+                new StrategyStore() {
+                    @Override
+                    public Map<String, Desync> load() {
+                        return new HashMap<>();
+                    }
+
+                    @Override
+                    public void save(String site, Desync desync) {}
+                }, cause -> {});
     }
 
     @Test
@@ -135,6 +140,68 @@ public class VpnEngineTest {
             while ((task = tasks.poll()) != null) task.run();
             assertEquals("устаревший ответ записан в TUN", 0, tun.writes.get());
         } finally {
+            engine.stop();
+            ((Selector) selectorField.get(engine)).close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void requeuedDnsReplyUsesNewGeneration() throws Exception {
+        java.util.concurrent.CountDownLatch firstStarted =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseFirst =
+                new java.util.concurrent.CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        DnsResolver resolver = q -> {
+            if (calls.incrementAndGet() == 1) {
+                firstStarted.countDown();
+                try {
+                    releaseFirst.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                throw new IOException("прежняя сеть больше не отвечает");
+            }
+            return DnsMessage.answer(q, java.util.Collections.singletonList(
+                    Packets.intToBytes(EngineConfig.ipToInt("192.0.2.2"))), 60);
+        };
+        PacketTun tun = new PacketTun();
+        VpnEngine engine = newEngine(tun, resolver);
+        Field running = VpnEngine.class.getDeclaredField("running");
+        running.setAccessible(true);
+        running.setBoolean(engine, true);
+        Field tasksField = VpnEngine.class.getDeclaredField("tasks");
+        tasksField.setAccessible(true);
+        Queue<Runnable> tasks = (Queue<Runnable>) tasksField.get(engine);
+        Runnable task;
+        while ((task = tasks.poll()) != null) task.run();
+        Field selectorField = VpnEngine.class.getDeclaredField("selector");
+        selectorField.setAccessible(true);
+        try {
+            byte[] query = DnsMessage.query("example.com");
+            int src = EngineConfig.ipToInt("192.0.2.1");
+            int dst = EngineConfig.ipToInt("8.8.8.8");
+            byte[] packet = Packets.udp(src, 12345, dst, 53, query, query.length);
+            Method handleUdp = VpnEngine.class.getDeclaredMethod("handleUdp", byte[].class,
+                    int.class, int.class, int.class, int.class, long.class);
+            handleUdp.setAccessible(true);
+            handleUdp.invoke(engine, packet, Packets.IP_HEADER, packet.length, src, dst, 0L);
+            assertTrue(firstStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+            Field dnsField = VpnEngine.class.getDeclaredField("dns");
+            dnsField.setAccessible(true);
+            ((DnsService) dnsField.get(engine)).clearCache();
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (tasks.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
+            assertFalse("новый ответ не попал в очередь", tasks.isEmpty());
+            releaseFirst.countDown();
+            while ((task = tasks.poll()) != null) task.run();
+            assertEquals("новый ответ не записан или записан лишний", 1, tun.writes.get());
+            assertEquals(2, calls.get());
+        } finally {
+            releaseFirst.countDown();
             engine.stop();
             ((Selector) selectorField.get(engine)).close();
         }
