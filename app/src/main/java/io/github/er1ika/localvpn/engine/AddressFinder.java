@@ -132,6 +132,8 @@ public final class AddressFinder implements DnsResolver {
 
     private final Probe probe;
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
+    /** Закрытые движком адреса не возвращаем через Relay повторно. */
+    private final Map<String, Long> avoided = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
@@ -167,12 +169,14 @@ public final class AddressFinder implements DnsResolver {
         resolver.reset();
         if (relays != null) relays.reset();
         reachable.clear();
+        avoided.clear();
         found.clear();
     }
 
     @Override
     public void avoid(int ip) {
         byte[] address = Packets.intToBytes(ip);
+        avoided.put(Arrays.toString(address), VpnEngine.now() + AVOID_MS);
         reachable.put(Arrays.toString(address), new Checked<>(false, AVOID_MS));
         found.values().removeIf(c -> Arrays.equals(c.value, address));
         resolver.avoid(ip);
@@ -186,7 +190,7 @@ public final class AddressFinder implements DnsResolver {
                     Packets.intToBytes(Telegram.SPARE_WEBSITE)));
         }
         if (host != null && relays != null && Relays.covers(host)) {
-            List<byte[]> addresses = relay(query);
+            List<byte[]> addresses = relay(query, host);
             if (!addresses.isEmpty()) return answer(query, addresses);
         }
         if (host == null || !covers(host)) return resolver.resolve(query);
@@ -216,12 +220,27 @@ public final class AddressFinder implements DnsResolver {
     }
 
     /** Отвечающие посредники; пусто — без них. */
-    private List<byte[]> relay(byte[] query) {
+    private List<byte[]> relay(byte[] query, String host) {
         try {
-            return reachable(DnsMessage.addresses(relays.resolve(query)));
+            List<byte[]> addresses = DnsMessage.addresses(relays.resolve(query));
+            if (Relays.coversChess(host)) {
+                // Отдельная TCP-проба перед Chess только задерживает приложение.
+                addresses.removeIf(a -> isAvoided(a));
+                return addresses;
+            }
+            return reachable(addresses);
         } catch (IOException e) {
             return Collections.emptyList();
         }
+    }
+
+    private boolean isAvoided(byte[] address) {
+        String key = Arrays.toString(address);
+        Long until = avoided.get(key);
+        if (until == null) return false;
+        if (VpnEngine.now() < until) return true;
+        avoided.remove(key, until);
+        return false;
     }
 
     private static byte[] answer(byte[] query, List<byte[]> addresses) {

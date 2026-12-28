@@ -102,6 +102,11 @@ public final class Relays implements DnsResolver {
         }
     }
 
+    /** Chess.com app делает много коротких запросов и не должна ждать лишних DNS-проб. */
+    static boolean coversChess(String host) {
+        return host.equals("chess.com") || host.endsWith(".chess.com");
+    }
+
     @Override
     public byte[] resolve(byte[] query) throws IOException {
         if (VpnEngine.now() < downUntil) throw new IOException("DNS посредников не отвечает");
@@ -125,6 +130,8 @@ public final class Relays implements DnsResolver {
         Set<String> seen = new HashSet<>();
         byte[] fallback = null;
         IOException last = null;
+        String host = DnsMessage.addressQuestion(query);
+        boolean fastChess = host != null && coversChess(host);
         long deadline = VpnEngine.now() + DEADLINE_MS;
         long grace = Long.MAX_VALUE;
         for (int i = 0; i < resolvers.size(); i++) {
@@ -145,6 +152,7 @@ public final class Relays implements DnsResolver {
                 for (byte[] address : DnsMessage.addresses(response)) {
                     if (seen.add(Arrays.toString(address))) addresses.add(address);
                 }
+                if (fastChess && !addresses.isEmpty()) break;
                 if (!addresses.isEmpty() && grace == Long.MAX_VALUE) {
                     grace = VpnEngine.now() + REGION_GRACE_MS;
                 }
