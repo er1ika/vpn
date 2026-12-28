@@ -25,6 +25,15 @@ import java.util.concurrent.TimeUnit;
  * банках, магазинах и обо всём, что открывается и так, посредник ничего не узнаёт.
  */
 public final class Relays implements DnsResolver {
+    /** Отдельный список GeoHide для игр Supercell: Clash Royale, Brawl Stars и других. */
+    private static final Set<String> SUPERCELL_DOMAINS = new HashSet<>(Arrays.asList(
+            ("boombeach.com boombeachgame.com brawlstars.com brawlstarsgame.com clash.com "
+            + "clashmini.com clashofclans.com clashroyale.com clashroyaleapp.com "
+            + "gamesfirsthelsinki.com hayday.com haydaygame.com mo.co mocogame.com "
+            + "seeurlpcl.com squadbusters.com squadbustersgame.com supercell.com "
+            + "supercell.helpshift.com supercell.net supercellcreators.com supercellgames.com "
+            + "supercellid.com supercellstore.com").split(" ")));
+
     /** Вместе с поддоменами. Отобраны из https://github.com/Internet-Helper/GeoHideDNS. */
     private static final Set<String> DOMAINS = new HashSet<>(Arrays.asList((
             // Нейросети
@@ -66,6 +75,10 @@ public final class Relays implements DnsResolver {
             + "web.archive.org strava.com chess.com formula1.com weather.com wunderground.com "
             + "malwarebytes.com ecosia.org qwant.com tuta.com pcmag.com").split(" ")));
 
+    static {
+        DOMAINS.addAll(SUPERCELL_DOMAINS);
+    }
+
     private static final long PAUSE_MS = 60_000;
     private static final long DEADLINE_MS = 4_000;
     /** До секунды ждём другие регионы после первого ответа, чтобы не задерживать сайт сильнее. */
@@ -94,8 +107,22 @@ public final class Relays implements DnsResolver {
     }
 
     static boolean covers(String host) {
+        return inDomains(host, DOMAINS);
+    }
+
+    /** UDP/443 для игр нельзя заменить TCP: без него QuicClient не сможет отправить gameplay. */
+    static boolean coversGameplay(String host) {
+        return inDomains(host, SUPERCELL_DOMAINS);
+    }
+
+    /** Chess.com app делает много коротких запросов; ему не нужна задержка на проверки адресов. */
+    static boolean coversChess(String host) {
+        return host.equals("chess.com") || host.endsWith(".chess.com");
+    }
+
+    private static boolean inDomains(String host, Set<String> domains) {
         for (String name = host; ; ) {
-            if (DOMAINS.contains(name)) return true;
+            if (domains.contains(name)) return true;
             int dot = name.indexOf('.');
             if (dot < 0) return false;
             name = name.substring(dot + 1);
@@ -125,6 +152,10 @@ public final class Relays implements DnsResolver {
         Set<String> seen = new HashSet<>();
         byte[] fallback = null;
         IOException last = null;
+        String host = DnsMessage.addressQuestion(query);
+        // Chess и играм нужен быстрый ответ: ожидание остальных регионов и отдельный TCP-probe
+        // только добавляют паузу перед первым подключением.
+        boolean fast = host != null && (coversChess(host) || coversGameplay(host));
         long deadline = VpnEngine.now() + DEADLINE_MS;
         long grace = Long.MAX_VALUE;
         for (int i = 0; i < resolvers.size(); i++) {
@@ -145,6 +176,7 @@ public final class Relays implements DnsResolver {
                 for (byte[] address : DnsMessage.addresses(response)) {
                     if (seen.add(Arrays.toString(address))) addresses.add(address);
                 }
+                if (fast && !addresses.isEmpty()) break; // один рабочий регион быстрее ожидания остальных
                 if (!addresses.isEmpty() && grace == Long.MAX_VALUE) {
                     grace = VpnEngine.now() + REGION_GRACE_MS;
                 }
