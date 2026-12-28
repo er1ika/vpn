@@ -132,7 +132,7 @@ public final class AddressFinder implements DnsResolver {
 
     private final Probe probe;
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
-    /** Адреса, которые движок уже признал закрытыми; их не возвращаем через другой путь. */
+    /** Закрытые движком адреса не возвращаем через Relay повторно. */
     private final Map<String, Long> avoided = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
@@ -223,9 +223,8 @@ public final class AddressFinder implements DnsResolver {
     private List<byte[]> relay(byte[] query, String host) {
         try {
             List<byte[]> addresses = DnsMessage.addresses(relays.resolve(query));
-            if (Relays.coversChess(host) || Relays.coversGameplay(host)) {
-                // Отдельный TCP-probe здесь только задерживает Chess и игры. Движок сам проверит
-                // соединение и передаст закрытый адрес в avoid(), а не будет ждать пробу перед DNS.
+            if (Relays.coversChess(host)) {
+                // Отдельная TCP-проба перед Chess только задерживает приложение.
                 addresses.removeIf(a -> isAvoided(a));
                 return addresses;
             }

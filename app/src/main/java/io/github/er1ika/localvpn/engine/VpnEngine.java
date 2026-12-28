@@ -70,8 +70,6 @@ public final class VpnEngine {
     private final Map<FlowKey, TcpConnection> tcp = new HashMap<>();
     private final Map<FlowKey, UdpSession> udp = new HashMap<>();
     private final ArrayDeque<TcpConnection> pendingAcks = new ArrayDeque<>();
-    /** Адреса игр из DNS: только им разрешён UDP/443 при включённой блокировке QUIC. */
-    private final GameplayAddresses gameplayAddresses = new GameplayAddresses();
 
     private volatile boolean running;
     private long nextTick = NEVER;
@@ -123,7 +121,6 @@ public final class VpnEngine {
             for (UdpSession s : new ArrayList<>(udp.values())) closeUdp(s);
             strategies.reload(); // у другого оператора могут работать другие способы
             addresses.clear();
-            gameplayAddresses.clear();
             hops.clear();
             dns.clearCache();
             telegram.reset();
@@ -139,7 +136,6 @@ public final class VpnEngine {
     }
 
     private void avoid(int ip) {
-        gameplayAddresses.avoid(ip);
         dns.avoid(ip);
     }
 
@@ -363,14 +359,9 @@ public final class VpnEngine {
         if (dstPort == 53) {
             // Перехватываем DNS к любому адресу: некоторые приложения не спрашивают систему.
             byte[] query = java.util.Arrays.copyOfRange(p, data, data + len);
-            String host = DnsMessage.addressQuestion(query);
-            dns.handle(query, response -> post(() -> {
-                // Записываем адреса до ответа в TUN: приложение сразу может использовать их для UDP.
-                gameplayAddresses.record(host, response);
-                writeTun(Packets.udp(dst, 53, src, srcPort, response, response.length));
-            }));
-        } else if (dst == dnsIp || !gameplayAddresses.allowsUdp(
-                dst, dstPort, config.blockQuic)) {
+            dns.handle(query, response -> post(() -> writeTun(
+                    Packets.udp(dst, 53, src, srcPort, response, response.length))));
+        } else if (dst == dnsIp || (dstPort == 443 && config.blockQuic)) {
             writeTun(Packets.portUnreachable(p, u));
         } else {
             sendUdp(p, data, len, src, srcPort, dst, dstPort, now);

@@ -96,7 +96,7 @@ public class AddressFinderTest {
     }
 
     @Test
-    public void chessAndGamesDoNotWaitForTcpProbe() throws Exception {
+    public void chessRelayDoesNotWaitForTcpProbe() throws Exception {
         byte[] relay = Packets.intToBytes(EngineConfig.ipToInt("192.0.2.50"));
         byte[] own = Packets.intToBytes(EngineConfig.ipToInt("192.0.2.51"));
         int[] probes = {0};
@@ -108,13 +108,11 @@ public class AddressFinderTest {
                     probes[0]++;
                     return false;
                 });
-        for (String host : new String[] {"www.chess.com", "game.clashroyaleapp.com"}) {
-            assertArrayEquals(relay, DnsMessage.addresses(
-                    finder.resolve(DnsMessage.query(host))).get(0));
-        }
+        assertArrayEquals(relay, DnsMessage.addresses(
+                finder.resolve(DnsMessage.query("www.chess.com"))).get(0));
         assertEquals(0, probes[0]);
 
-        // Если движок закрыл адрес, следующий ответ не зацикливается на нём.
+        // Закрытый движком адрес не зацикливается на нём при следующем DNS-запросе.
         finder.avoid(EngineConfig.ipToInt("192.0.2.50"));
         assertArrayEquals(own, DnsMessage.addresses(
                 finder.resolve(DnsMessage.query("www.chess.com"))).get(0));

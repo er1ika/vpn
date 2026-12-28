@@ -1,6 +1,5 @@
 package io.github.er1ika.localvpn.engine;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -49,15 +48,12 @@ public class RelaysTest {
     }
 
     @Test
-    public void supercellAndChessAreCovered() {
-        assertTrue(Relays.covers("game.clashroyaleapp.com"));
-        assertTrue(Relays.covers("game-assets.brawlstarsgame.com"));
+    public void chessIsCoveredWithoutSupercell() {
+        assertTrue(Relays.covers("chess.com"));
         assertTrue(Relays.covers("assets-configurator.chess.com"));
-        assertTrue(Relays.coversGameplay("game.clashroyaleapp.com"));
         assertTrue(Relays.coversChess("www.chess.com"));
-        assertFalse(Relays.coversGameplay("www.chess.com"));
-        assertFalse(Relays.covers("notclashroyaleapp.com"));
         assertFalse(Relays.coversChess("notchess.com"));
+        assertFalse(Relays.covers("game.clashroyaleapp.com"));
     }
 
     @Test
@@ -77,8 +73,7 @@ public class RelaysTest {
                 }));
         try {
             byte[] response = relays.resolve(DnsMessage.query("chess.com"));
-            assertEquals(1, DnsMessage.addresses(response).size());
-            assertArrayEquals(address, DnsMessage.addresses(response).get(0));
+            assertEquals(Collections.singleton(Arrays.toString(address)), addresses(response));
         } finally {
             release.countDown();
         }
