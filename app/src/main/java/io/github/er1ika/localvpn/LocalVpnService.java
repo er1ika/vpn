@@ -65,6 +65,11 @@ public final class LocalVpnService extends VpnService {
      */
     private Set<InetAddress> addresses = Collections.emptySet();
 
+    /** Изменился ли набор IPv4-адресов, а не только исчез ли какой-то из прежних. */
+    static boolean addressesChanged(Set<InetAddress> now, Set<InetAddress> previous) {
+        return !now.equals(previous);
+    }
+
     /** Включает VPN, а если он уже включён — применяет новые настройки. */
     static void start(Context context) {
         context.startForegroundService(
@@ -92,7 +97,7 @@ public final class LocalVpnService extends VpnService {
                 for (LinkAddress a : link.getLinkAddresses()) {
                     if (a.getAddress() instanceof Inet4Address) now.add(a.getAddress());
                 }
-                boolean moved = !now.containsAll(addresses);
+                boolean moved = addressesChanged(now, addresses);
                 addresses = now;
                 if (!networkChanged && !moved) return;
                 networkChanged = false;

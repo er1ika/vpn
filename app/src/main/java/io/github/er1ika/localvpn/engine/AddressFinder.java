@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Подменяет закрытые адреса рабочими: у Meta (Instagram, Facebook, WhatsApp), YouTube, Discord и
@@ -109,14 +110,16 @@ public final class AddressFinder implements DnsResolver {
     private static final class Checked<T> {
         final T value;
         final long until;
+        final long generation;
 
-        Checked(T value, long lifetime) {
+        Checked(T value, long lifetime, long generation) {
             this.value = value;
+            this.generation = generation;
             until = VpnEngine.now() + lifetime;
         }
 
-        boolean fresh() {
-            return VpnEngine.now() < until;
+        boolean fresh(long expectedGeneration) {
+            return generation == expectedGeneration && VpnEngine.now() < until;
         }
     }
 
@@ -134,6 +137,8 @@ public final class AddressFinder implements DnsResolver {
     private final Map<String, Checked<Boolean>> reachable = new ConcurrentHashMap<>();
     /** Рабочий адрес для имени; пустой массив — не нашёлся. */
     private final Map<String, Checked<byte[]>> found = new ConcurrentHashMap<>();
+    /** Старые асинхронные probe-задачи не должны попадать в кэш новой сети. */
+    private final AtomicLong generation = new AtomicLong();
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     private final ExecutorService workers = Executors.newCachedThreadPool(
             task -> Threads.create(task, "address"));
@@ -164,35 +169,40 @@ public final class AddressFinder implements DnsResolver {
 
     @Override
     public void reset() {
-        resolver.reset();
-        if (relays != null) relays.reset();
+        generation.incrementAndGet();
         reachable.clear();
         found.clear();
+        resolver.reset();
+        if (relays != null) relays.reset();
     }
 
     @Override
     public void avoid(int ip) {
         byte[] address = Packets.intToBytes(ip);
-        reachable.put(Arrays.toString(address), new Checked<>(false, AVOID_MS));
-        found.values().removeIf(c -> Arrays.equals(c.value, address));
+        long ownGeneration = generation.get();
+        String key = Arrays.toString(address);
+        putIfNewer(reachable, key, new Checked<>(false, AVOID_MS, ownGeneration));
+        found.values().removeIf(c -> c.generation == ownGeneration
+                && Arrays.equals(c.value, address));
         resolver.avoid(ip);
     }
 
     @Override
     public byte[] resolve(byte[] query) throws IOException {
+        long ownGeneration = generation.get();
         String host = DnsMessage.addressQuestion(query);
         if (host != null && TELEGRAM_SITES.contains(host)) {
             return answer(query, Collections.singletonList(
                     Packets.intToBytes(Telegram.SPARE_WEBSITE)));
         }
         if (host != null && relays != null && Relays.covers(host)) {
-            List<byte[]> addresses = relay(query);
+            List<byte[]> addresses = relay(query, ownGeneration);
             if (!addresses.isEmpty()) return answer(query, addresses);
         }
         if (host == null || !covers(host)) return resolver.resolve(query);
         String source = sourceFor(host);
         Checked<byte[]> known = found.get(source);
-        if (known != null && known.fresh() && known.value.length > 0) {
+        if (known != null && known.fresh(ownGeneration) && known.value.length > 0) {
             return answer(query, Collections.singletonList(known.value));
         }
         byte[] response = null;
@@ -201,7 +211,7 @@ public final class AddressFinder implements DnsResolver {
             response = resolver.resolve(query);
             List<byte[]> addresses = DnsMessage.addresses(response);
             if (!addresses.isEmpty()) {
-                List<byte[]> live = reachable(addresses);
+                List<byte[]> live = reachable(addresses, ownGeneration);
                 if (!live.isEmpty()) return answer(query, live);
             }
         } catch (IOException e) {
@@ -209,16 +219,16 @@ public final class AddressFinder implements DnsResolver {
             // Для остальных покрытых сервисов попробуем ответ из других стран.
             failure = e;
         }
-        byte[] other = findOther(source);
+        byte[] other = findOther(source, ownGeneration);
         if (other.length > 0) return answer(query, withAlternatives(other, source));
         if (response != null) return response;
         throw failure == null ? new IOException("DNS не дал адреса") : failure;
     }
 
     /** Отвечающие посредники; пусто — без них. */
-    private List<byte[]> relay(byte[] query) {
+    private List<byte[]> relay(byte[] query, long ownGeneration) {
         try {
-            return reachable(DnsMessage.addresses(relays.resolve(query)));
+            return reachable(DnsMessage.addresses(relays.resolve(query)), ownGeneration);
         } catch (IOException e) {
             return Collections.emptyList();
         }
@@ -271,19 +281,23 @@ public final class AddressFinder implements DnsResolver {
     }
 
     /** Ищет одновременно только один поток на каждый сервис: остальным нужен тот же ответ. */
-    private byte[] findOther(String source) {
+    private byte[] findOther(String source, long ownGeneration) {
         synchronized (locks.computeIfAbsent(source, k -> new Object())) {
+            if (generation.get() != ownGeneration) return new byte[0];
             Checked<byte[]> known = found.get(source);
-            if (known != null && known.fresh()) return known.value;
+            if (known != null && known.fresh(ownGeneration)) return known.value;
             List<byte[]> spare = new ArrayList<>();
             for (String ip : KNOWN.getOrDefault(source, new String[0])) spare.add(ipBytes(ip));
             // Эти серверы известны заранее, и спрашивать о них весь мир обычно незачем.
             boolean spareFirst = source.equals(YOUTUBE) || source.equals(DISCORD);
-            byte[] address = first(reachable(spareFirst ? spare : worldwide(source)));
-            if (address == null) address = first(reachable(spareFirst ? worldwide(source) : spare));
+            byte[] address = first(reachable(spareFirst ? spare : worldwide(source), ownGeneration));
+            if (address == null) {
+                address = first(reachable(spareFirst ? worldwide(source) : spare, ownGeneration));
+            }
+            if (generation.get() != ownGeneration) return new byte[0];
             boolean success = address != null;
-            found.put(source, new Checked<>(success ? address : new byte[0],
-                    success ? REMEMBER_MS : REMEMBER_FAILURE_MS));
+            putIfNewer(found, source, new Checked<>(success ? address : new byte[0],
+                    success ? REMEMBER_MS : REMEMBER_FAILURE_MS, ownGeneration));
             return success ? address : new byte[0];
         }
     }
@@ -314,12 +328,12 @@ public final class AddressFinder implements DnsResolver {
      * Подключается ко всем сразу и возвращает ответившие, начиная с самого быстрого. Отстающих почти
      * не ждёт, но их результат пригодится в следующий раз.
      */
-    private List<byte[]> reachable(Collection<byte[]> addresses) {
+    private List<byte[]> reachable(Collection<byte[]> addresses, long ownGeneration) {
         List<byte[]> live = new ArrayList<>();
         List<byte[]> unknown = new ArrayList<>();
         for (byte[] address : addresses) {
             Checked<Boolean> c = reachable.get(Arrays.toString(address));
-            if (c == null || !c.fresh()) unknown.add(address);
+            if (c == null || !c.fresh(ownGeneration)) unknown.add(address);
             else if (c.value) live.add(address);
         }
         CompletionService<byte[]> attempts = new ExecutorCompletionService<>(workers);
@@ -331,8 +345,9 @@ public final class AddressFinder implements DnsResolver {
                 } catch (IOException unavailable) {
                     // Адрес не отвечает; кэш ниже не будет дёргать его снова.
                 } finally {
-                    reachable.put(Arrays.toString(address),
-                            new Checked<>(ok, ok ? REMEMBER_MS : REMEMBER_FAILURE_MS));
+                    putIfNewer(reachable, Arrays.toString(address),
+                            new Checked<>(ok, ok ? REMEMBER_MS : REMEMBER_FAILURE_MS,
+                                    ownGeneration));
                 }
                 return ok ? address : null;
             });
@@ -345,6 +360,13 @@ public final class AddressFinder implements DnsResolver {
             live.add(address);
         }
         return live;
+    }
+
+    /** Не даём завершившейся задаче прежней сети перезаписать результат новой. */
+    private static <T> void putIfNewer(Map<String, Checked<T>> map, String key,
+            Checked<T> value) {
+        map.compute(key, (k, existing) -> existing != null
+                && existing.generation > value.generation ? existing : value);
     }
 
     /** Следующий готовый результат; null — попытка не удалась или время вышло. */

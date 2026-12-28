@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -57,6 +58,7 @@ public final class VpnEngine {
 
     private final TunDevice tun;
     private final Listener listener;
+    private volatile Thread reader;
     private final DnsService dns;
     private final Selector selector;
     private final Ipv6 ipv6 = new Ipv6();
@@ -95,19 +97,22 @@ public final class VpnEngine {
     public void start() {
         running = true;
         startThread("vpn-engine", this::run);
-        startThread("vpn-reader", this::readTunnel);
+        reader = startThread("vpn-reader", this::readTunnel);
     }
 
-    private static void startThread(String name, Runnable body) {
+    private static Thread startThread(String name, Runnable body) {
         Thread t = new Thread(body, name);
         t.setDaemon(true);
         t.setPriority(Thread.MAX_PRIORITY - 2); // на загруженном телефоне трафик не должен ждать
         t.start();
+        return t;
     }
 
     /** Останавливает движок и закрывает туннель. Повторный вызов безвреден. */
     public void stop() {
         running = false;
+        Thread reader = this.reader;
+        if (reader != null && reader != Thread.currentThread()) reader.interrupt();
         dns.close();
         telegram.close();
         closeQuietly(tun);
@@ -184,7 +189,12 @@ public final class VpnEngine {
                 if (p == null) p = new Packet();
                 p.length = tun.read(p.data);
                 if (p.length < 0) break;
-                inbox.put(p); // переполнение притормаживает чтение, а не съедает память
+                // Переполнение притормаживает чтение, но после stop() очередь больше никто
+                // не освобождает: ждать put() навсегда нельзя.
+                while (running && !inbox.offer(p, 100, TimeUnit.MILLISECONDS)) {
+                    // Ждём места или остановки.
+                }
+                if (!running) break;
                 if (sleeping.compareAndSet(true, false)) selector.wakeup();
             }
         } catch (IOException | InterruptedException e) {

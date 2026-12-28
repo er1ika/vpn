@@ -96,6 +96,71 @@ public class AddressFinderTest {
     }
 
     @Test
+    public void resetDoesNotReuseOldProbeResult() throws Exception {
+        byte[] blocked = Packets.intToBytes(EngineConfig.ipToInt("162.159.128.233"));
+        java.util.concurrent.CountDownLatch blockedStarted =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseBlocked =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch blockedReturned =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean firstBlocked =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicInteger blockedCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        AddressFinder finder = new AddressFinder(
+                q -> DnsMessage.answer(q, Collections.emptyList(), 60),
+                q -> DnsMessage.answer(q, Collections.emptyList(), 60), null, address -> {
+                    if (Arrays.equals(address, blocked)) {
+                        blockedCalls.incrementAndGet();
+                        if (firstBlocked.compareAndSet(true, false)) {
+                            blockedStarted.countDown();
+                            try {
+                                releaseBlocked.await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            blockedReturned.countDown();
+                            return true;
+                        }
+                        return false;
+                    }
+                    return true;
+                });
+        Thread oldResolve = new Thread(() -> {
+            try {
+                finder.resolve(DnsMessage.query("discord.com"));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        oldResolve.setDaemon(true);
+        try {
+            oldResolve.start();
+            assertTrue(blockedStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            oldResolve.join(5000);
+            assertFalse("старый resolve завис", oldResolve.isAlive());
+            assertNull(failure.get());
+
+            finder.reset();
+            releaseBlocked.countDown();
+            assertTrue(blockedReturned.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            // Даем старому worker'у записать результат в кэш до нового resolve.
+            Thread.sleep(300);
+            byte[] response = finder.resolve(DnsMessage.query("discord.com"));
+            List<byte[]> addresses = DnsMessage.addresses(response);
+            assertFalse(addresses.isEmpty());
+            assertFalse("старый адрес использован повторно",
+                    Arrays.equals(blocked, addresses.get(0)));
+            assertTrue("новый resolve не проверил адрес заново", blockedCalls.get() >= 2);
+        } finally {
+            releaseBlocked.countDown();
+        }
+    }
+
+    @Test
     public void relaysAreOnlyForClosedSites() throws Exception {
         for (String host : new String[] {"chatgpt.com", "ab.chatgpt.com", "gemini.google.com"}) {
             assertTrue(host, Relays.covers(host));

@@ -284,7 +284,7 @@ final class TelegramBridge {
     private final Map<String, Addresses> resolved = new ConcurrentHashMap<>();
 
     // Под замком моста; сбрасывается при смене сети.
-    private int network;
+    private volatile int network;
     private final Map<Integer, Search> searches = new HashMap<>();
     /** Неработающие пути и время, до которого их не стоит пробовать. */
     private final Map<String, Long> paused = new HashMap<>();
@@ -343,6 +343,7 @@ final class TelegramBridge {
     /** Телефон сменил сеть: там могут быть закрыты другие адреса. */
     synchronized void reset() {
         network++;
+        resolved.clear();
         // Поиски в прежней сети бесполезны и только задержали бы новые.
         for (Search s : searches.values()) if (s.running != null) s.running.cancel(true);
         searches.clear();
@@ -959,7 +960,12 @@ final class TelegramBridge {
 
     /** Адреса запасного домена: из DNS и ещё пара других адресов Cloudflare. */
     private List<byte[]> addresses(String host) {
-        Addresses known = resolved.get(host);
+        int currentNetwork;
+        Addresses known;
+        synchronized (this) {
+            currentNetwork = network;
+            known = resolved.get(host);
+        }
         if (known != null && VpnEngine.now() < known.until) return known.list;
         List<byte[]> result = new ArrayList<>();
         try {
@@ -970,7 +976,12 @@ final class TelegramBridge {
         boolean answered = !result.isEmpty();
         if (result.size() > 2) result = new ArrayList<>(result.subList(0, 2));
         result.addAll(cloudflare.subList(0, CLOUDFLARE_ATTEMPTS));
-        if (answered) resolved.put(host, new Addresses(result));
+        if (answered) {
+            synchronized (this) {
+                // reset() мог очистить кэш, пока DNS запрашивался в прежней сети.
+                if (currentNetwork == network) resolved.put(host, new Addresses(result));
+            }
+        }
         return result;
     }
 

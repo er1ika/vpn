@@ -50,14 +50,18 @@ final class DnsService {
 
     /** Кто ждёт ответа на вопрос, который уже задан. */
     private final Map<String, List<Waiting>> pending = new HashMap<>();
+    /** Поколение сети; старые worker'ы не должны отвечать после clearCache(). */
+    private long generation;
 
     private static final class Waiting {
         final byte[] query;
         final Reply reply;
+        final long generation;
 
-        Waiting(byte[] query, Reply reply) {
+        Waiting(byte[] query, Reply reply, long generation) {
             this.query = query;
             this.reply = reply;
+            this.generation = generation;
         }
     }
 
@@ -84,52 +88,67 @@ final class DnsService {
             return;
         }
         String key = DnsMessage.key(query, questionEnd);
-        byte[] cached = fromCache(key, query, 0);
-        if (cached != null) {
-            reply.send(cached);
-            return;
-        }
-        byte[] stale = fromCache(key, query, STALE_SECONDS);
-        if (stale != null) reply.send(stale);
         List<Waiting> waiting;
+        long ownGeneration;
         synchronized (pending) {
+            // Кэш и список ожидающих изменяются вместе с поколением сети. Так clearCache()
+            // не оставляет worker'у возможность записать или отправить ответ прежней сети.
+            byte[] cached = fromCache(key, query, 0);
+            if (cached != null) {
+                reply.send(cached);
+                return;
+            }
+            byte[] stale = fromCache(key, query, STALE_SECONDS);
+            if (stale != null) reply.send(stale);
             waiting = pending.get(key);
             boolean asked = waiting != null;
             if (!asked) pending.put(key, waiting = new ArrayList<>());
-            if (stale == null) waiting.add(new Waiting(query, reply));
+            ownGeneration = generation;
+            if (stale == null) waiting.add(new Waiting(query, reply, ownGeneration));
             if (asked) return;
         }
         List<Waiting> own = waiting;
         try {
-            workers.execute(() -> finish(key, own, lookup(key, query, questionEnd, own)));
+            workers.execute(() -> finish(key, own, ownGeneration,
+                    lookup(key, query, questionEnd, own, ownGeneration)));
         } catch (RejectedExecutionException overloaded) {
-            finish(key, own, DnsMessage.serverFailure(query, questionEnd));
+            finish(key, own, ownGeneration, DnsMessage.serverFailure(query, questionEnd));
         }
     }
 
-    private void finish(String key, List<Waiting> waiting, byte[] response) {
+    private void finish(String key, List<Waiting> waiting, long generation, byte[] response) {
+        if (response == null) return; // поколение сменилось, пока resolver работал
         synchronized (pending) {
+            if (this.generation != generation) return;
             pending.remove(key, waiting);
-        }
-        for (Waiting w : waiting) {
-            byte[] own = response.clone();
-            Packets.writeShort(own, 0, Packets.readShort(w.query, 0));
-            w.reply.send(own);
+            // Отправка тоже под замком: clearCache() либо уже завершилось, либо не допустит
+            // ответ прежнего поколения после своего возврата.
+            for (Waiting w : waiting) {
+                if (w.generation != generation) continue;
+                byte[] own = response.clone();
+                Packets.writeShort(own, 0, Packets.readShort(w.query, 0));
+                w.reply.send(own);
+            }
         }
     }
 
-    private byte[] lookup(String key, byte[] query, int questionEnd, List<Waiting> waiting) {
+    private byte[] lookup(String key, byte[] query, int questionEnd, List<Waiting> waiting,
+            long generation) {
         try {
             byte[] response = resolver.resolve(query);
             if (response.length < 12) throw new IOException("короткий ответ DNS");
-            failuresInRow = 0;
             synchronized (pending) {
+                if (this.generation != generation) return null;
+                failuresInRow = 0;
                 // После смены сети ответ из прежней не нужен.
                 if (pending.get(key) == waiting) store(key, response);
             }
             return response;
         } catch (IOException | RuntimeException e) {
-            failuresInRow++;
+            synchronized (pending) {
+                if (this.generation != generation) return null;
+                failuresInRow++;
+            }
             byte[] old = fromCache(key, query, EMERGENCY_SECONDS);
             return old != null ? old : DnsMessage.serverFailure(query, questionEnd);
         }
@@ -186,14 +205,16 @@ final class DnsService {
 
     /** Телефон сменил сеть. Вопросы, оставшиеся без ответа, задаёт заново: прежняя сеть не ответит. */
     void clearCache() {
-        resolver.reset();
-        synchronized (cache) {
-            cache.clear();
-        }
         List<Waiting> again = new ArrayList<>();
         synchronized (pending) {
+            generation++;
+            synchronized (cache) {
+                cache.clear();
+            }
             for (List<Waiting> waiting : pending.values()) again.addAll(waiting);
             pending.clear();
+            // Новый handle не должен стартовать до завершения сброса resolver'а.
+            resolver.reset();
         }
         for (Waiting w : again) handle(w.query, w.reply);
     }
