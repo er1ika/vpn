@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
@@ -49,10 +50,16 @@ public final class PlainDnsResolver implements DnsResolver {
         // Случайный порт, случайный номер и connect() — защита от подделки ответа.
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(server, port);
-            socket.setSoTimeout(TIMEOUT_MS);
             socket.send(new DatagramPacket(request, request.length));
             byte[] buffer = new byte[65535];
+            // Общий срок на весь ответ: чужой пакет не должен продлевать ожидание снова и снова.
+            long deadline = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
             while (true) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) throw new SocketTimeoutException("DNS не ответил вовремя");
+                socket.setSoTimeout((int) Math.min(TIMEOUT_MS,
+                        java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(left) + 1));
                 DatagramPacket p = new DatagramPacket(buffer, buffer.length);
                 socket.receive(p);
                 if (p.getLength() >= 12 && Packets.readShort(buffer, 0) == id) {

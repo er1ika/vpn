@@ -123,6 +123,22 @@ public class Ipv6Test {
     }
 
     @Test
+    public void oldestAddressPairIsEvicted() throws Exception {
+        byte[] client = address("fd6c:7670:6e::1");
+        byte[] dnsServer = address("2001:4860:4860::8888");
+        Ipv6 ipv6 = new Ipv6();
+        byte[] first = ipv6Packet(client, dnsServer, Packets.PROTO_UDP, 30000, 53, (byte) 0);
+        assertEquals(28, ipv6.toIpv4(first, first.length));
+        for (int port = 30001; port < 30001 + Ipv6.MAX_ADDRESSES + 100; port++) {
+            byte[] p = ipv6Packet(client, dnsServer, Packets.PROTO_UDP, port, 53, (byte) 0);
+            assertEquals(28, ipv6.toIpv4(p, p.length));
+        }
+        byte[] reply = Packets.udp(Packets.readInt(first, 16), 53, Packets.readInt(first, 12),
+                30000, new byte[0], 0);
+        assertSame(reply, ipv6.fromIpv4(reply)); // самой старой пары уже нет
+    }
+
+    @Test
     public void malformedTransportIsIgnored() throws Exception {
         byte[] client = address("fd6c:7670:6e::1");
         byte[] server = address("2001:67c:4e8:f002::a");

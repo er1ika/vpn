@@ -167,4 +167,10 @@ public final class Relays implements DnsResolver {
         downUntil = 0;
         for (DnsResolver resolver : resolvers) resolver.reset();
     }
+
+    @Override
+    public void close() {
+        if (workers != null) workers.shutdownNow();
+        for (DnsResolver resolver : resolvers) resolver.close();
+    }
 }

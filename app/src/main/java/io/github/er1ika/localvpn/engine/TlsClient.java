@@ -49,13 +49,34 @@ final class TlsClient extends Wire {
         tls.setUseClientMode(true);
         SSLParameters parameters = tls.getSSLParameters();
         if (front == null) parameters.setEndpointIdentificationAlgorithm("HTTPS");
-        parameters.setServerNames(Arrays.asList(new SNIHostName(front == null ? host : front)));
+        String name = front == null ? host : front;
+        if (name == null || name.isEmpty()) throw new IOException("не задано имя для TLS");
+        try {
+            parameters.setServerNames(Arrays.asList(new SNIHostName(name)));
+        } catch (IllegalArgumentException invalid) {
+            // В SNI не должно быть IP-адреса; прочие невалидные имена не допустят и так.
+            if (!isIpLiteral(name)) throw new IOException("неверное имя для TLS: " + name, invalid);
+        }
         tls.setSSLParameters(parameters);
         int packet = Math.max(32768, tls.getSession().getPacketBufferSize());
         incoming = ByteBuffer.allocate(packet);
         incoming.flip();
         outgoing = ByteBuffer.allocate(packet);
         plain = ByteBuffer.allocate(Math.max(32768, tls.getSession().getApplicationBufferSize()));
+    }
+
+    private static boolean isIpLiteral(String name) {
+        if (name.indexOf(':') >= 0) return true; // IPv6
+        String[] parts = name.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            for (int i = 0; i < part.length(); i++) {
+                if (!Character.isDigit(part.charAt(i))) return false;
+            }
+            if (Integer.parseInt(part) > 255) return false;
+        }
+        return true;
     }
 
     /** Блокирует поток до конца рукопожатия. */
@@ -67,7 +88,9 @@ final class TlsClient extends Wire {
         ClientHello parsed = ClientHello.parse(hello, hello.length);
         if (parsed == null) throw new SSLException("непонятный ClientHello");
         sender = new HelloSender(channel, control, desync.plan(hello, parsed));
+        sentMethod = sender.method;
         send(sender);
+        sentMethod = sender.method; // HelloSender мог понизить способ уже на проводе
         while (true) {
             switch (tls.getHandshakeStatus()) {
                 case NEED_TASK:
@@ -144,8 +167,14 @@ final class TlsClient extends Wire {
 
     @Override
     int read(long timeout) throws IOException {
-        // Ответ на пост-рукопожатие не должен оставаться в outgoing навсегда.
-        if (!flushPending(timeout)) return 0;
+        // Ответ на пост-рукопожатие не должен оставаться в outgoing навсегда. Но при timeout == 0
+        // недописанный outgoing не должен запрещать чтение входящих данных: иначе TelegramTunnel
+        // сочтёт туннель замороженным, хотя сервер уже ответил.
+        if (timeout > 0) {
+            if (!flushPending(timeout)) return 0;
+        } else {
+            flush();
+        }
         while (true) {
             int n = unwrap(timeout);
             if (n > 0) {

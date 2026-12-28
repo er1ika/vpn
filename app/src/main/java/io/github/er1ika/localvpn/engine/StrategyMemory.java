@@ -241,7 +241,8 @@ final class StrategyMemory {
      * присоединяется к нему, а не перескакивает через способ.
      */
     synchronized int failed(String host, int index) {
-        Choice e = choiceFor(siteOf(host));
+        String site = siteOf(host);
+        Choice e = choiceFor(site);
         if (e.index == index) {
             if (index == 0) e.fallback = true;
             e.tried[index] = true;
@@ -249,6 +250,8 @@ final class StrategyMemory {
             e.worked = false;
             e.proved = false;
             e.stalls = 0;
+            // Сохранённый способ одиночным failed() не стираем: один таймаут не доказывает, что
+            // способ плох. Стирание — только в reject(), когда поток доказанно замер после ответа.
         }
         return e.index;
     }

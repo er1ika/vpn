@@ -92,6 +92,11 @@ public final class DohResolver implements DnsResolver {
         preferred = 0;
     }
 
+    @Override
+    public void close() {
+        workers.shutdownNow();
+    }
+
     private static byte[] post(String url, byte[] query) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(TIMEOUT_MS);

@@ -101,8 +101,7 @@ public final class VpnEngine {
     }
 
     private static Thread startThread(String name, Runnable body) {
-        Thread t = new Thread(body, name);
-        t.setDaemon(true);
+        Thread t = Threads.create(body, name);
         t.setPriority(Thread.MAX_PRIORITY - 2); // на загруженном телефоне трафик не должен ждать
         t.start();
         return t;
@@ -198,7 +197,7 @@ public final class VpnEngine {
                 if (!running) break;
                 if (sleeping.compareAndSet(true, false)) selector.wakeup();
             }
-        } catch (IOException | InterruptedException e) {
+        } catch (IOException | InterruptedException | RuntimeException e) {
             cause = e;
         }
         lost(cause);
@@ -232,7 +231,13 @@ public final class VpnEngine {
                     }
                     pool.offer(p);
                 }
-                for (TcpConnection c; (c = pendingAcks.poll()) != null; ) c.sendPendingAck();
+                for (TcpConnection c; (c = pendingAcks.poll()) != null; ) {
+                    try {
+                        c.sendPendingAck();
+                    } catch (RuntimeException e) {
+                        unexpected(e); // одно соединение не должно останавливать весь туннель
+                    }
+                }
                 waitForEvents();
                 now = now();
                 Iterator<SelectionKey> it = selector.selectedKeys().iterator();

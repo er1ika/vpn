@@ -131,8 +131,13 @@ final class TcpConnection implements VpnEngine.Selectable {
     private byte[] hello;
     private ClientHello helloInfo;
     private int strategyIndex;
+    /** Способ, которым реально ушло рукопожатие: запасной вместо запрошенного, если основной не собрался. */
+    private int effectiveIndex;
     private int strategiesTried;
     private Desync desync;
+    private Desync effectiveDesync;
+    /** Неотправленный остаток ChangeCipherSpec перед повторным ClientHello. */
+    private ByteBuffer repeatedPrefix;
     private HelloSender sender;
     /** Когда продолжить отправку ClientHello; 0 — он уже отправлен. */
     private long senderAt;
@@ -350,21 +355,22 @@ final class TcpConnection implements VpnEngine.Selectable {
         int skip = receiveNext - seq;
         if (skip < 0 || skip > len || clientFinished) return; // дыра или полный повтор
         int fresh = len - skip;
-        // Не принимаем лишнее: приложение пришлёт ещё раз, когда откроется окно или когда
-        // закончится переподключение другим способом.
-        if (fresh > freeSpace() || (helloHandled && !connected)) return;
-        if (fresh > 0) {
+        if (helloHandled && !connected) return; // переподключение: приложение пришлёт ещё раз
+        // Принимаем только влезающее в окно: остаток приложение пришлёт снова, а FIN без него
+        // последовательность образуется лишь после полного сегмента.
+        int accepted = Math.min(fresh, freeSpace());
+        if (accepted > 0) {
             if (records != null) onReplyToServer(p[data + skip], now);
-            byte[] chunk = new byte[fresh];
-            System.arraycopy(p, data + skip, chunk, 0, fresh);
+            byte[] chunk = new byte[accepted];
+            System.arraycopy(p, data + skip, chunk, 0, accepted);
             toServer.add(chunk);
-            toServerBytes += fresh;
-            receiveNext += fresh;
-            engine.countUp(fresh);
+            toServerBytes += accepted;
+            receiveNext += accepted;
+            engine.countUp(accepted);
             // После ClientHello ушло что-то ещё: повторить рукопожатие уже нельзя.
             if (helloHandled) forgetHello();
         }
-        if (fin) {
+        if (fin && accepted == fresh) {
             receiveNext++;
             clientFinished = true;
         }
@@ -379,9 +385,9 @@ final class TcpConnection implements VpnEngine.Selectable {
     private void onReplyToServer(byte first, long now) {
         if (!clientReplied) {
             clientReplied = true;
-            if (first == TLS_ALERT && desync.risky()) {
+            if (first == TLS_ALERT && effectiveDesync().risky()) {
                 // Подделка дошла до сервера, и ответил он на неё.
-                engine.addresses.reject(helloInfo.host, key.serverIp, strategyIndex);
+                engine.addresses.reject(helloInfo.host, key.serverIp, effectiveIndex);
                 records = null;
                 return;
             }
@@ -475,14 +481,43 @@ final class TcpConnection implements VpnEngine.Selectable {
         toServer.clear();
         toServerBytes = 0;
         toServerOffset = 0;
-        channel.write(ByteBuffer.wrap(data, 0, start));
         sender = new HelloSender(channel, engine.control, plan(rest, repeated));
+        if (start > 0) {
+            // Префикс нельзя терять даже частично: остаток досылается перед повторным hello.
+            repeatedPrefix = ByteBuffer.wrap(data, 0, start);
+            if (!writeRepeatedPrefix()) {
+                senderAt = now + HelloSender.PAUSE_MS;
+                engine.wakeAt(senderAt);
+                return false;
+            }
+            repeatedPrefix = null;
+        }
         continueHello(now);
         return senderAt == 0;
     }
 
-    private java.util.List<Desync.Step> plan(byte[] data, ClientHello info) {
-        return desync.plan(data, info, engine.hops.fakeTtl(key.serverIp));
+    private Desync.Plan plan(byte[] data, ClientHello info) {
+        Desync.Plan plan = desync.plan(data, info, engine.hops.fakeTtl(key.serverIp));
+        effectiveDesync = plan.method;
+        if (isAuto()) {
+            int index = StrategyMemory.indexOf(plan.method);
+            if (index >= 0) effectiveIndex = index;
+        }
+        return plan;
+    }
+
+    private Desync effectiveDesync() {
+        return effectiveDesync != null ? effectiveDesync : desync;
+    }
+
+    /** HelloSender мог понизить способ уже на проводе (например, не встал TTL для fake). */
+    private void syncEffectiveFromSender() {
+        if (sender == null || sender.method == null || sender.method == effectiveDesync) return;
+        effectiveDesync = sender.method;
+        if (isAuto()) {
+            int index = StrategyMemory.indexOf(sender.method);
+            if (index >= 0) effectiveIndex = index;
+        }
     }
 
     private boolean isAuto() {
@@ -491,13 +526,33 @@ final class TcpConnection implements VpnEngine.Selectable {
 
     private void sendHello(long now) throws IOException {
         desync = isAuto() ? Desync.AUTO_ORDER[strategyIndex] : engine.config.desync;
+        effectiveDesync = desync;
+        effectiveIndex = strategyIndex;
         strategiesTried++;
         sender = new HelloSender(channel, engine.control, plan(hello, helloInfo));
         continueHello(now);
     }
 
+    private boolean writeRepeatedPrefix() throws IOException {
+        while (repeatedPrefix.hasRemaining()) {
+            if (channel.write(repeatedPrefix) == 0) return false;
+        }
+        return true;
+    }
+
     private void continueHello(long now) throws IOException {
-        if (sender.advance()) {
+        if (repeatedPrefix != null) {
+            if (!writeRepeatedPrefix()) {
+                senderAt = now + HelloSender.PAUSE_MS;
+                engine.wakeAt(senderAt);
+                return;
+            }
+            repeatedPrefix = null;
+        }
+        if (sender == null) return;
+        boolean more = sender.advance();
+        syncEffectiveFromSender();
+        if (more) {
             senderAt = now + HelloSender.PAUSE_MS;
             engine.wakeAt(senderAt);
             return;
@@ -522,6 +577,7 @@ final class TcpConnection implements VpnEngine.Selectable {
         if (sender != null) sender.close();
         sender = null;
         senderAt = 0;
+        repeatedPrefix = null;
     }
 
     private void forgetHello() {
@@ -607,7 +663,7 @@ final class TcpConnection implements VpnEngine.Selectable {
                 mayRepeatHello = helloInfo != null && !rejected;
                 if (mayRepeatHello && isAuto()) {
                     engine.addresses.worked(helloInfo.host, key.serverIp, key.serverPort,
-                            strategyIndex, now);
+                            effectiveIndex, now);
                     records = new TlsRecords();
                 } else {
                     engine.addresses.answered(now);
@@ -631,7 +687,7 @@ final class TcpConnection implements VpnEngine.Selectable {
         watchedBytes += n;
         lastServerData = now;
         if (watchedBytes >= WATCHED_BYTES) {
-            engine.addresses.proved(helloInfo.host, key.serverIp, strategyIndex);
+            engine.addresses.proved(helloInfo.host, key.serverIp, effectiveIndex);
             records = null;
         } else if (records.incomplete()) {
             engine.wakeAt(now + CUT_TIMEOUT_MS);
@@ -648,7 +704,7 @@ final class TcpConnection implements VpnEngine.Selectable {
             if (now < lastServerData + CUT_TIMEOUT_MS) return lastServerData + CUT_TIMEOUT_MS;
             // Обрыв заставит приложение подключиться заново — уже другим способом.
             boolean rejected = engine.addresses.stalled(helloInfo.host, key.serverIp,
-                    strategyIndex, 2);
+                    effectiveIndex, 2);
             records = null;
             if (rejected) reset();
         } else if (requestAt != 0 && watchedBytes >= SILENCE_MIN_BYTES
@@ -656,7 +712,7 @@ final class TcpConnection implements VpnEngine.Selectable {
             long since = Math.max(requestAt, lastServerData);
             if (now < since + SILENCE_TIMEOUT_MS) return since + SILENCE_TIMEOUT_MS;
             boolean rejected = engine.addresses.stalled(helloInfo.host, key.serverIp,
-                    strategyIndex, 1);
+                    effectiveIndex, 1);
             records = null;
             if (rejected) reset();
         }

@@ -263,6 +263,20 @@ public class DnsServiceTest {
     }
 
     @Test
+    public void malformedQuestionGetsServfail() throws Exception {
+        DnsService service = new DnsService(q -> {
+            throw new AssertionError("битый запрос в resolver не уходит");
+        });
+        byte[] truncated = Arrays.copyOf(query(9, "example.com", 1), 14);
+        byte[] reply = ask(service, truncated);
+        assertEquals(12, reply.length);
+        assertEquals(0, Packets.readShort(reply, 4));
+        assertEquals(2, reply[3] & 0x0f);
+        assertTrue((reply[2] & 0x80) != 0);
+        service.close();
+    }
+
+    @Test
     public void failureIsReportedToApplicationAndCounted() throws Exception {
         DnsService service = new DnsService(q -> {
             throw new IOException("нет сети");

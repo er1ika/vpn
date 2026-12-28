@@ -144,6 +144,8 @@ public final class AddressFinder implements DnsResolver {
             task -> Threads.create(task, "address"));
 
     public AddressFinder(DnsResolver resolver, Relays relays) {
+        // Запасные адреса спрашиваем у Google с ECS-подсетями разных стран — так задумано (см. README):
+        // выбранный DNS ради этих немногих имён не используется, остальные вопросы к Google не уходят.
         this(resolver, new DohResolver("https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query"),
                 relays);
     }
@@ -173,8 +175,16 @@ public final class AddressFinder implements DnsResolver {
         reachable.clear();
         found.clear();
         resolver.reset();
-        if (worldwide != resolver) worldwide.reset();
+        if (worldwide != null && worldwide != resolver) worldwide.reset();
         if (relays != null) relays.reset();
+    }
+
+    @Override
+    public void close() {
+        workers.shutdownNow();
+        resolver.close();
+        if (worldwide != null && worldwide != resolver) worldwide.close();
+        if (relays != null) relays.close();
     }
 
     @Override
@@ -319,8 +329,9 @@ public final class AddressFinder implements DnsResolver {
         }
     }
 
-    /** Адреса, которые DNS выдаёт в разных странах. */
+    /** Адреса, которые DNS выдаёт в разных странах; пусто, если искать их незачем. */
     private List<byte[]> worldwide(String host) {
+        if (worldwide == null) return Collections.emptyList();
         CompletionService<List<byte[]>> answers = new ExecutorCompletionService<>(workers);
         for (String network : NETWORKS) {
             byte[] query = DnsMessage.query(host, ipBytes(network));

@@ -59,6 +59,8 @@ public final class LocalVpnService extends VpnService {
     private volatile Network network;
     /** Сеть появилась, но её адреса ещё не известны. Используется только в потоке обратных вызовов. */
     private boolean networkChanged;
+    /** Движок уже получил первую сеть и загрузил для неё способы. */
+    private volatile boolean networkLoadedByEngine;
     /**
      * Адреса IPv4 в этой сети. Мобильный оператор может сменить адрес, не меняя сеть, и старые
      * соединения тогда мертвы. Временные адреса IPv6 меняются постоянно, на них не смотрим.
@@ -99,12 +101,13 @@ public final class LocalVpnService extends VpnService {
                 }
                 boolean moved = addressesChanged(now, addresses);
                 addresses = now;
-                if (!networkChanged && !moved) return;
-                networkChanged = false;
-                boolean first = network == null;
+                if (!networkChanged && !moved && networkLoadedByEngine) return;
                 network = changed;
                 VpnEngine current = engine;
-                if (current == null) return;
+                if (current == null) return; // первую загрузку движку ещё предстоит сделать
+                boolean first = !networkLoadedByEngine;
+                networkLoadedByEngine = true;
+                networkChanged = false;
                 if (first) current.reloadStrategies();
                 else current.onNetworkChanged();
             }
@@ -172,19 +175,45 @@ public final class LocalVpnService extends VpnService {
             descriptor = builder(settings).establish();
         }
         if (descriptor == null) throw new IOException(getString(R.string.error_no_permission));
-        AndroidTun tun = new AndroidTun(descriptor);
-        VpnEngine next = new VpnEngine(tun,
-                new EngineConfig(settings.mode().desync, settings.blockQuic(),
-                        settings.telegramSpare()),
-                resolver(settings, connectivity, () -> network), new AndroidSocket(this),
-                new MethodStore(this), this::onTunnelLost);
+        AndroidTun tun = null;
+        VpnEngine next = null;
+        try {
+            tun = new AndroidTun(descriptor);
+            next = new VpnEngine(tun,
+                    new EngineConfig(settings.mode().desync, settings.blockQuic(),
+                            settings.telegramSpare()),
+                    resolver(settings, connectivity, () -> network), new AndroidSocket(this),
+                    new MethodStore(this), this::onTunnelLost);
+            next.start();
+        } catch (IOException | RuntimeException e) {
+            if (next != null) next.stop();
+            if (tun != null) {
+                try {
+                    tun.close();
+                } catch (IOException ignored) {
+                    // Дескриптор уже не нужен: ошибку закрытия некуда показать.
+                }
+            } else {
+                try {
+                    descriptor.close(); // AndroidTun не успел принять владение
+                } catch (IOException ignored) {
+                    // То же: главное — исключение запуска выше.
+                }
+            }
+            throw e;
+        }
         // Новый туннель уже заменил старый, поэтому при смене настроек трафик не идёт мимо VPN.
         VpnEngine previous = engine;
-        next.start();
         engine = next;
         if (previous == null) startedAt = SystemClock.elapsedRealtime();
         else previous.stop();
         error = null;
+        if (network != null && !networkLoadedByEngine) {
+            // Колбэк сети пришёл до старта движка: первую загрузку делаем сейчас, а не теряем её.
+            networkLoadedByEngine = true;
+            networkChanged = false;
+            next.reloadStrategies();
+        }
     }
 
     private Builder builder(Settings settings) {
@@ -268,6 +297,7 @@ public final class LocalVpnService extends VpnService {
 
     private void shutDown(String reason) {
         error = reason;
+        networkLoadedByEngine = false; // следующий движок в этом процессе получит первую сеть заново
         main.removeCallbacksAndMessages(null);
         stopEngine();
         stopForeground(STOP_FOREGROUND_REMOVE);

@@ -71,6 +71,20 @@ public enum Desync {
         }
     }
 
+    /** Готовый план отправки и способ, который этими шагами реально применяется. */
+    static final class Plan {
+        final Desync method;
+        /** Что считать применённым способом, если подделку на проводе поставить не удалось. */
+        final Desync fallback;
+        final List<Step> steps;
+
+        private Plan(Desync method, Desync fallback, List<Step> steps) {
+            this.method = method;
+            this.fallback = fallback;
+            this.steps = steps;
+        }
+    }
+
     private final int fakeTtl;
     private final String fakeHost;
 
@@ -94,13 +108,13 @@ public enum Desync {
     }
 
     /** Как отправить поток b, в начале которого лежит разобранный ClientHello. */
-    List<Step> plan(byte[] b, ClientHello hello) {
+    Plan plan(byte[] b, ClientHello hello) {
         return plan(b, hello, 0);
     }
 
     /** То же, но с измеренным TTL для подделки; 0 — неизвестен. */
-    List<Step> plan(byte[] b, ClientHello hello, int measuredTtl) {
-        if (this == NONE) return plan(b, 0, 0, null, 0);
+    Plan plan(byte[] b, ClientHello hello, int measuredTtl) {
+        if (this == NONE) return new Plan(NONE, NONE, plan(b, 0, 0, null, 0));
         int ttl = measuredTtl == 0 || this == FAKE_FAR ? fakeTtl : measuredTtl;
         boolean records = this != SPLIT && this != URGENT && this != URGENT_PIECES
                 && this != MIXED_DISORDER;
@@ -109,12 +123,18 @@ public enum Desync {
         byte[][] parts = ClientHello.split(b, b.length, at, records);
         byte[] all = Arrays.copyOf(parts[0], parts[0].length + parts[1].length);
         System.arraycopy(parts[1], 0, all, parts[0].length, parts[1].length);
-        return plan(all, hello.nameAt, at,
-                fakeHost == null ? null : ClientHello.fake(fakeHost, all.length - 1), ttl);
+        byte[] fake = fakeHost == null ? null : ClientHello.fake(fakeHost, all.length - 1);
+        List<Step> steps = plan(all, hello.nameAt, at, fake, ttl);
+        // Подделку удаётся собрать не для всякого короткого ClientHello: в этом случае шагами
+        // уходит разрезанный на записи поток, и именно TLS_RECORD должен попасть в память.
+        return new Plan(fakeHost != null && fake == null ? TLS_RECORD : this, TLS_RECORD, steps);
     }
 
     /** То же для запроса HTTP. Записей TLS в нём нет, поэтому TLS_RECORD не отличается от SPLIT. */
-    List<Step> planHttp(byte[] request, int nameAt, int splitAt) {
+    Plan planHttp(byte[] request, int nameAt, int splitAt) {
+        int safeNameAt = clamp(nameAt, 0, request.length);
+        int safeSplitAt = clamp(splitAt, safeNameAt, request.length);
+        if (request.length <= 1) return new Plan(NONE, NONE, plan(request, 0, 0, null, 0));
         byte[] fake = null;
         if (fakeHost != null) {
             fake = new byte[request.length - 1];
@@ -123,7 +143,12 @@ public enum Desync {
                     .getBytes(StandardCharsets.US_ASCII);
             System.arraycopy(start, 0, fake, 0, Math.min(start.length, fake.length));
         }
-        return plan(request, nameAt, splitAt, fake, fakeTtl);
+        List<Step> steps = plan(request, safeNameAt, safeSplitAt, fake, fakeTtl);
+        return new Plan(fakeHost != null && fake == null ? SPLIT : this, SPLIT, steps);
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private List<Step> plan(byte[] all, int nameAt, int middle, byte[] fake, int fakeTtl) {

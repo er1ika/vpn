@@ -86,6 +86,16 @@ public class StrategyMemoryTest {
     }
 
     @Test
+    public void failedSavedMethodStaysInStorage() {
+        memory.worked("www.instagram.com", 2);
+        assertEquals(Desync.FAKE, saved.get("instagram.com"));
+        memory.failed("www.instagram.com", 2);
+        assertEquals(Desync.FAKE, saved.get("instagram.com"));
+        memory.reload();
+        assertEquals(2, memory.startFor("www.instagram.com"));
+    }
+
+    @Test
     public void frozenMethodIsNotTrustedAgain() {
         memory.worked("site.org", 0);
         assertFalse(memory.stalled("site.org", 0, 1));

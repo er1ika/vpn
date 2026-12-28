@@ -11,4 +11,7 @@ public interface DnsResolver {
 
     /** Адрес из ответа оказался закрыт: пока не выдавать его. */
     default void avoid(int address) {}
+
+    /** Освобождает потоки и прочие ресурсы. Повторный вызов безопасен. */
+    default void close() {}
 }
