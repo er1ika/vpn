@@ -78,7 +78,7 @@ final class MethodStore implements StrategyStore {
     @Override
     public void save(String site, Desync desync) {
         SharedPreferences.Editor editor = prefs.edit();
-        String key = network + "|" + site;
+        String key = networkKey() + "|" + site;
         if (desync == null) {
             editor.remove(key);
         } else {
@@ -89,6 +89,19 @@ final class MethodStore implements StrategyStore {
             editor.putString(key, desync.name());
         }
         editor.apply();
+    }
+
+    /**
+     * Сеть для ключа сохранения. До первого {@link #load()} поле ещё пустое, но ключ с пустым
+     * префиксом потом никто не прочитает, поэтому узнаём сеть прямо здесь.
+     */
+    private String networkKey() {
+        String current = network;
+        if (current.isEmpty()) {
+            current = describeNetwork();
+            network = current;
+        }
+        return current;
     }
 
     /** Отличает сети друг от друга без разрешения на местоположение, которое нужно для имени Wi-Fi. */

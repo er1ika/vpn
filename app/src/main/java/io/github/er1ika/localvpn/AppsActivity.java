@@ -12,6 +12,7 @@ import android.widget.ArrayAdapter;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toolbar;
+import io.github.er1ika.localvpn.engine.Threads;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -45,7 +46,7 @@ public final class AppsActivity extends Activity {
         selected = new HashSet<>(saved);
         ((Toolbar) findViewById(R.id.toolbar)).setNavigationOnClickListener(v -> finish());
         // Значки сотни приложений читаются заметное время.
-        new Thread(() -> {
+        Threads.create(() -> {
             List<App> apps = loadApps();
             runOnUiThread(() -> show(apps));
         }, "apps").start();

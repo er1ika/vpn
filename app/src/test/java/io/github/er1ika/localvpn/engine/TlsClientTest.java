@@ -1,6 +1,7 @@
 package io.github.er1ika.localvpn.engine;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -15,6 +16,30 @@ import java.nio.channels.SocketChannel;
 import org.junit.Test;
 
 public class TlsClientTest {
+    @Test
+    public void badNameIsIoExceptionAndIpLiteralNeedsNoSni() throws Exception {
+        ServerSocketChannel server = ServerSocketChannel.open();
+        SocketChannel channel = null;
+        SocketChannel peer = null;
+        Selector selector = Selector.open();
+        try {
+            server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            channel = SocketChannel.open(server.getLocalAddress());
+            peer = server.accept();
+            channel.configureBlocking(false);
+            assertThrows(IOException.class,
+                    () -> new TlsClient(channel, selector, "exam ple.com"));
+            try (TlsClient client = new TlsClient(channel, selector, "127.0.0.1")) {
+                assertNotNull(client);
+            }
+        } finally {
+            VpnEngine.closeQuietly(channel);
+            VpnEngine.closeQuietly(peer);
+            VpnEngine.closeQuietly(server);
+            VpnEngine.closeQuietly(selector);
+        }
+    }
+
     @Test
     public void readHandlesBackpressureAndTimeout() throws Exception {
         ServerSocketChannel server = ServerSocketChannel.open();

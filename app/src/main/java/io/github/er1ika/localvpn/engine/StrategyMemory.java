@@ -241,7 +241,8 @@ final class StrategyMemory {
      * присоединяется к нему, а не перескакивает через способ.
      */
     synchronized int failed(String host, int index) {
-        Choice e = choiceFor(siteOf(host));
+        String site = siteOf(host);
+        Choice e = choiceFor(site);
         if (e.index == index) {
             if (index == 0) e.fallback = true;
             e.tried[index] = true;
@@ -249,6 +250,8 @@ final class StrategyMemory {
             e.worked = false;
             e.proved = false;
             e.stalls = 0;
+            // Сохранённый способ только что не сработал: не оставляем его воскресать после перезапуска.
+            if (e.saved) save(site, e, null);
         }
         return e.index;
     }

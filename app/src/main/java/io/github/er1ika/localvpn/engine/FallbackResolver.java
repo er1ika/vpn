@@ -91,4 +91,10 @@ public final class FallbackResolver implements DnsResolver {
         main.reset();
         spare.reset();
     }
+
+    @Override
+    public void close() {
+        main.close();
+        spare.close();
+    }
 }

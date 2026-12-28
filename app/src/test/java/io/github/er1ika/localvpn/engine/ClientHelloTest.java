@@ -95,7 +95,7 @@ public class ClientHelloTest {
             ClientHello parsed = ClientHello.parse(hello, hello.length);
             for (Desync desync : Desync.AUTO_ORDER) {
                 ByteArrayOutputStream sent = new ByteArrayOutputStream();
-                for (Desync.Step step : desync.plan(hello, parsed)) {
+                for (Desync.Step step : desync.plan(hello, parsed).steps) {
                     assertTrue(desync.name(), desync == Desync.NONE || !contains(step.data, site));
                     if (step.fake != null) assertEquals(step.data.length, step.fake.length);
                     sent.write(step.data);
@@ -194,7 +194,7 @@ public class ClientHelloTest {
         ClientHello parsed = ClientHello.parse(hello, hello.length);
         assertNotNull(parsed);
         for (Desync desync : new Desync[] {Desync.FAKE, Desync.FAKE_LOCAL, Desync.FAKE_FAR}) {
-            for (Desync.Step step : desync.plan(hello, parsed)) {
+            for (Desync.Step step : desync.plan(hello, parsed).steps) {
                 if (step.fake == null) continue;
                 assertEquals(step.data.length, step.fake.length);
                 assertEquals(step.fake.length,
@@ -203,6 +203,20 @@ public class ClientHelloTest {
                 assertNotNull(desync.name(), fake);
             }
         }
+    }
+
+    @Test
+    public void shortHelloFallsBackToTlsRecordsNotFake() {
+        byte[] hello = ClientHello.fake("www.google.com", 75);
+        ClientHello parsed = ClientHello.parse(hello, hello.length);
+        assertNotNull(parsed);
+        Desync.Plan plan = Desync.FAKE.plan(hello, parsed);
+        assertEquals(Desync.TLS_RECORD, plan.method);
+        for (Desync.Step step : plan.steps) assertNull(step.fake);
+
+        byte[] normal = ClientHello.fake("www.example.com", 220);
+        assertEquals(Desync.FAKE,
+                Desync.FAKE.plan(normal, ClientHello.parse(normal, normal.length)).method);
     }
 
     @Test

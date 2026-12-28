@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -100,6 +101,20 @@ public class AddressFinderTest {
         for (byte[] address : addresses) {
             assertFalse("закрытый адрес попал в ответ", Arrays.equals(closed, address));
             assertFalse("исключённый адрес попал в ответ", Arrays.equals(avoided, address));
+        }
+    }
+
+    @Test
+    public void nullWorldwideIsAllowed() throws Exception {
+        AddressFinder finder = new AddressFinder(q -> {
+            throw new IOException("DNS закрыт");
+        }, null, null, address -> false);
+        finder.reset();
+        try {
+            finder.resolve(DnsMessage.query("instagram.com"));
+            fail("без DNS и без запасных адресов должен быть отказ");
+        } catch (IOException expected) {
+            // Отказ честно уходит наверх, а не превращается в NullPointerException.
         }
     }
 
