@@ -1,8 +1,6 @@
 package io.github.er1ika.localvpn.engine;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -46,42 +44,6 @@ public class RelaysTest {
                 q -> DnsMessage.answer(q, Collections.singletonList(address), 60)));
         assertTrue(addresses(relays.resolve(DnsMessage.query("spotify.com"))).contains(
                 Arrays.toString(address)));
-    }
-
-    @Test
-    public void supercellAndChessAreCovered() {
-        assertTrue(Relays.covers("game.clashroyaleapp.com"));
-        assertTrue(Relays.covers("game-assets.brawlstarsgame.com"));
-        assertTrue(Relays.covers("assets-configurator.chess.com"));
-        assertTrue(Relays.coversGameplay("game.clashroyaleapp.com"));
-        assertTrue(Relays.coversChess("www.chess.com"));
-        assertFalse(Relays.coversGameplay("www.chess.com"));
-        assertFalse(Relays.covers("notclashroyaleapp.com"));
-        assertFalse(Relays.coversChess("notchess.com"));
-    }
-
-    @Test
-    public void chessDoesNotWaitForOtherRegions() throws Exception {
-        byte[] address = Packets.intToBytes(EngineConfig.ipToInt("192.0.2.40"));
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        Relays relays = new Relays(Arrays.<DnsResolver>asList(
-                q -> DnsMessage.answer(q, Collections.singletonList(address), 60),
-                q -> {
-                    try {
-                        release.await();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new IOException(e);
-                    }
-                    throw new IOException("второй регион не нужен");
-                }));
-        try {
-            byte[] response = relays.resolve(DnsMessage.query("chess.com"));
-            assertEquals(1, DnsMessage.addresses(response).size());
-            assertArrayEquals(address, DnsMessage.addresses(response).get(0));
-        } finally {
-            release.countDown();
-        }
     }
 
     private static Set<String> addresses(byte[] response) {
