@@ -157,22 +157,31 @@ final class ClientHello {
         if (length < 0) return null;
         byte[] name = host.getBytes(StandardCharsets.US_ASCII);
         if (name.length > 0xffff) return null;
-        byte[][] extensions = {
-            extension(0, ByteBuffer.allocate(name.length + 5)
-                    .putShort((short) (name.length + 3)).put((byte) 0)
-                    .putShort((short) name.length).put(name).array()),
-            extension(43, new byte[] {4, 3, 4, 3, 3}), // supported_versions
-            extension(10, new byte[] {0, 6, 0, 29, 0, 23, 0, 24}), // supported_groups
-            extension(13, new byte[] {0, 8, 4, 3, 8, 4, 4, 1, 5, 3}) // signature_algorithms
+        byte[] keyShare = new byte[42];
+        random.nextBytes(keyShare);
+        ByteBuffer.wrap(keyShare).putShort((short) 40).putShort((short) 0x001d)
+                .putShort((short) 32);
+        byte[] sni = extension(0, ByteBuffer.allocate(name.length + 5)
+                .putShort((short) (name.length + 3)).put((byte) 0)
+                .putShort((short) name.length).put(name).array());
+        byte[] groups = extension(10, new byte[] {0, 4, 0, 29, 0, 23}); // x25519, secp256r1
+        byte[] signatures = extension(13, new byte[] {0, 6, 4, 3, 8, 4, 4, 1});
+        byte[] pskModes = extension(45, new byte[] {1, 1});
+        byte[] versions = extension(43, new byte[] {4, 3, 4, 3, 3});
+        byte[] share = extension(51, keyShare);
+        // Наборы расширений от полного TLS 1.3 к компактному TLS 1.2:
+        // нельзя объявлять TLS 1.3 без key_share, supported_groups и signature_algorithms.
+        byte[][][] candidates = {
+            {sni, groups, signatures, pskModes, versions, share},
+            {sni, groups, signatures},
+            {sni}
         };
-        // SNI (первый бит) обязателен; остальные расширения добавляем по мере необходимости.
-        for (int mask = (1 << extensions.length) - 1; mask > 0; mask--) {
-            if ((mask & 1) == 0) continue;
+        for (byte[][] extensions : candidates) {
             int extensionsLength = 0;
-            for (int i = 0; i < extensions.length; i++) {
-                if ((mask & (1 << i)) != 0) extensionsLength += extensions[i].length;
-            }
-            for (int cipherCount = 1; cipherCount <= COMPACT_CIPHERS.length; cipherCount++) {
+            for (byte[] extension : extensions) extensionsLength += extension.length;
+            int[] ciphers = extensions.length == 1
+                    ? new int[] {0x009c, 0x002f} : COMPACT_CIPHERS;
+            for (int cipherCount = 1; cipherCount <= ciphers.length; cipherCount++) {
                 // Запись, handshake, version, random, session id, cipher suites,
                 // compression methods и длина extensions — без самого session id.
                 int fixed = 50 + cipherCount * 2 + extensionsLength;
@@ -180,7 +189,7 @@ final class ClientHello {
                     int rest = length - fixed - sessionLength;
                     // Padding — отдельное расширение; его header занимает четыре байта.
                     if (rest < 0 || (rest > 0 && rest < 4)) continue;
-                    return buildCompact(length, mask, extensions, sessionLength,
+                    return buildCompact(length, extensions, ciphers, sessionLength,
                             cipherCount, rest, random);
                 }
             }
@@ -188,7 +197,7 @@ final class ClientHello {
         return null;
     }
 
-    private static byte[] buildCompact(int length, int mask, byte[][] extensions,
+    private static byte[] buildCompact(int length, byte[][] extensions, int[] ciphers,
             int sessionLength, int cipherCount, int rest, ThreadLocalRandom random) {
         byte[] randomBytes = new byte[32];
         random.nextBytes(randomBytes);
@@ -198,16 +207,13 @@ final class ClientHello {
         body.write(sessionLength);
         body.write(randomBytes, 0, sessionLength);
         putShort(body, cipherCount * 2);
-        for (int i = 0; i < cipherCount; i++) putShort(body, COMPACT_CIPHERS[i]);
+        for (int i = 0; i < cipherCount; i++) putShort(body, ciphers[i]);
         body.write(1); // один метод сжатия
         body.write(0); // null
 
         ByteArrayOutputStream extensionBytes = new ByteArrayOutputStream();
-        for (int i = 0; i < extensions.length; i++) {
-            if ((mask & (1 << i)) != 0) {
-                byte[] extension = extensions[i];
-                extensionBytes.write(extension, 0, extension.length);
-            }
+        for (byte[] extension : extensions) {
+            extensionBytes.write(extension, 0, extension.length);
         }
         if (rest > 0) {
             int padding = rest - 4;

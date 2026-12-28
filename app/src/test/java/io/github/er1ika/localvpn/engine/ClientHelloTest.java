@@ -144,9 +144,9 @@ public class ClientHelloTest {
     }
 
     @Test
-    public void shortFakeHelloHasConsistentLengths() {
+    public void shortFakeHelloHasConsistentLengths() throws Exception {
         for (String host : new String[] {"www.google.com", "vk.com"}) {
-            for (int length : new int[] {75, 100, 150, 213, 218, 339}) {
+            for (int length : new int[] {75, 100, 150, 213, 218, 220, 250, 275, 300, 339}) {
                 byte[] fake = ClientHello.fake(host, length);
                 assertNotNull(host + "/" + length, fake);
                 assertEquals(length, fake.length);
@@ -154,7 +154,23 @@ public class ClientHelloTest {
                 ClientHello parsed = ClientHello.parse(fake, fake.length);
                 assertNotNull(parsed);
                 assertEquals(host, parsed.host);
+                if (length >= 100) assertAcceptedByServerEngine(fake);
             }
+        }
+    }
+
+    private static void assertAcceptedByServerEngine(byte[] hello) throws Exception {
+        SSLEngine server = SSLContext.getDefault().createSSLEngine();
+        server.setUseClientMode(false);
+        server.unwrap(ByteBuffer.wrap(hello),
+                ByteBuffer.allocate(server.getSession().getApplicationBufferSize()));
+        assertEquals(SSLEngineResult.HandshakeStatus.NEED_TASK, server.getHandshakeStatus());
+        server.getDelegatedTask().run();
+        try {
+            server.wrap(ByteBuffer.allocate(0), ByteBuffer.allocate(40000));
+        } catch (SSLException e) {
+            assertTrue(e.toString(), e.getMessage().contains("No available authentication scheme")
+                    || e.getMessage().contains("no cipher suites in common"));
         }
     }
 
