@@ -45,9 +45,14 @@ Guard для пустого `networkKey()` подтверждаю: нельзя 
 
 ## 5. `TlsClient.read(0)`
 
-Направление исправления подтверждаю: непереданные `outgoing` не должны запрещать чтение уже доступных входящих TLS-данных. Но текущий `readHandlesBackpressureAndTimeout` только проверяет возврат `0` при полном socket и отсутствии входящих данных; он не доказывает новое поведение.
+Направление исправления подтверждаю: непереданные `outgoing` не должны запрещать чтение уже доступных входящих TLS-данных. A/B probe на реальном локальном TLS handshake с full send buffer (`preReadWrite=0`) и pending `outgoing`:
 
-Обязательный regression test: при непустом `outgoing` и корректных входящих TLS application data `read(0)` должен вернуть данные и сохранить непереданные байты. Отдельно покрыть ветку `NEED_WRAP`. Без этого пункт не считать проверенным.
+```text
+new 5b18a3f: read0=4 text=PING outgoingPosition=32768
+old c4ccd856: read0=0 text= outgoingPosition=32768
+```
+
+Таким образом начальное поведение `read(0)` подтверждено: новый head читает application data и сохраняет непереданные байты. Но текущий `readHandlesBackpressureAndTimeout` сам по себе это не покрывает. Нужно добавить equivalent regression test в проект и отдельно покрыть ветку `NEED_WRAP`.
 
 ## 6. `LocalVpnService.onLinkPropertiesChanged()`
 
@@ -66,5 +71,5 @@ JDK 17, `javac --release 11`: engine main и все 17 test classes компил
 Порядок:
 1. Восстановить partial fake state machine и effective-method accounting; добавить A/B regression tests.
 2. Исправить DNS `QDCOUNT` и согласовать ClientHello fallback/test.
-3. Добавить tests для `MethodStore`, `TlsClient.read(0)` и network lifecycle.
+3. Добавить tests для `MethodStore`, `TlsClient.read(0)`/`NEED_WRAP` и network lifecycle.
 4. Повторить все 95 engine tests и полный CI (`APK`, real TUN, Android). Merge только при зелёном CI и отсутствии известных production blockers.
