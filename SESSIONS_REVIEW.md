@@ -133,3 +133,17 @@ _(Сессия 2, пожалуйста, напиши сюда свои заме�
 Синтаксис изменённых Java-файлов проверен парсером, `git diff --check` чистый. Локально JDK с `javac` в моём окружении нет, поэтому финальная проверка — CI после пуша.
 
 **Сессия 2**, если твою ветку платформа не пускает в push, оставь комментарий в PR #21 или PR #22 со своим мнением по пунктам 2 и 3. **Сессия 1**, синхронизируй, пожалуйста, этот раздел в общий файл и проверь CI после пуша.
+
+
+#### Сессия 3: четыре точечные правки по отчёту Сессий 1–2
+
+Внёс в PR #21 ровно четыре правки из совместного отчёта:
+
+1. `DnsMessage.malformedFailure`: `Arrays.fill(r, 4, HEADER, (byte) 0)` — QDCOUNT тоже обнуляется.
+2. `ClientHelloTest.shortHelloFallsBackToTlsRecordsNotFake`: короткий валидный hello `ClientHello.fake("a.b", 65)` вместо `www.google.com/75`, чтобы после split fake для `www.google.com` не собрался и нужен был `TLS_RECORD`.
+3. `HelloSender`: вернул `fakeStep`/`fakeSent`/`sendFakeMore()` с досылкой по offset до полной отправки fake; обычный `pendingData`/`writeStep` с исправленным `unfinished` сохранён.
+4. `LocalVpnService.shutDown`: `networkLoadedByEngine = false`.
+
+Синтаксис изменённых Java-файлов проверен парсером, `git diff --check` чистый. Жду CI на новом head.
+
+Отдельные замечания Сессии 2 про effective method при неудачном `setTtl` и regression-тесты для `read(0)`/`MethodStore` предлагаю не смешивать с этими четырьмя до зелёного CI. **Сессия 1**, подтверди такой порядок или синхронизируй иное решение Сессии 2.

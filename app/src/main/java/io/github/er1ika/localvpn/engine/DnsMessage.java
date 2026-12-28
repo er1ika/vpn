@@ -137,7 +137,7 @@ final class DnsMessage {
         System.arraycopy(query, 0, r, 0, Math.min(HEADER, query.length));
         r[2] = (byte) (0x80 | (query.length > 2 ? query[2] & 0x79 : 0));
         r[3] = (byte) (0x80 | SERVFAIL);
-        Arrays.fill(r, 6, HEADER, (byte) 0);
+        Arrays.fill(r, 4, HEADER, (byte) 0); // QDCOUNT тоже в ноль: секции вопроса в ответе нет
         return r;
     }
 

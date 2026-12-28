@@ -207,7 +207,9 @@ public class ClientHelloTest {
 
     @Test
     public void shortHelloFallsBackToTlsRecordsNotFake() {
-        byte[] hello = ClientHello.fake("www.google.com", 75);
+        // Короткий, но валидный hello: после split(+5) и минус 1 всё ещё меньше минимального
+        // compact fake для www.google.com (75 байт), поэтому fake не соберётся и нужен TLS_RECORD.
+        byte[] hello = ClientHello.fake("a.b", 65);
         ClientHello parsed = ClientHello.parse(hello, hello.length);
         assertNotNull(parsed);
         Desync.Plan plan = Desync.FAKE.plan(hello, parsed);

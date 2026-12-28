@@ -297,6 +297,7 @@ public final class LocalVpnService extends VpnService {
 
     private void shutDown(String reason) {
         error = reason;
+        networkLoadedByEngine = false; // следующий движок в этом процессе получит первую сеть заново
         main.removeCallbacksAndMessages(null);
         stopEngine();
         stopForeground(STOP_FOREGROUND_REMOVE);
