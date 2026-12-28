@@ -12,8 +12,14 @@ final class ClientHello {
     private static final int FAKE_LENGTH = 517;
     /** Ниже этого размера используется компактный ClientHello с тем же именем. */
     private static final int FAKE_MIN_LENGTH = 340;
-    private static final int[] COMPACT_CIPHERS = {
-        0xc02f, 0xc02b, 0xc030, 0xc02c, 0x1301, 0x1302, 0x1303, 0x009c
+    private static final int[] TLS13_CIPHERS = {
+        0x1301, 0x1302, 0x1303, 0xc02f, 0xc02b, 0xc030, 0xc02c, 0x009c
+    };
+    private static final int[] TLS12_CIPHERS = {
+        0xc02f, 0xc02b, 0xc030, 0xc02c, 0x009c, 0x002f
+    };
+    private static final int[] RSA_CIPHERS = {
+        0x009c, 0x002f
     };
 
     /** Имя сайта в нижнем регистре. */
@@ -157,9 +163,9 @@ final class ClientHello {
         if (length < 0) return null;
         byte[] name = host.getBytes(StandardCharsets.US_ASCII);
         if (name.length > 0xffff) return null;
-        byte[] keyShare = new byte[42];
+        byte[] keyShare = new byte[38];
         random.nextBytes(keyShare);
-        ByteBuffer.wrap(keyShare).putShort((short) 40).putShort((short) 0x001d)
+        ByteBuffer.wrap(keyShare).putShort((short) 36).putShort((short) 0x001d)
                 .putShort((short) 32);
         byte[] sni = extension(0, ByteBuffer.allocate(name.length + 5)
                 .putShort((short) (name.length + 3)).put((byte) 0)
@@ -176,11 +182,12 @@ final class ClientHello {
             {sni, groups, signatures},
             {sni}
         };
-        for (byte[][] extensions : candidates) {
+        int[][] candidateCiphers = {TLS13_CIPHERS, TLS12_CIPHERS, RSA_CIPHERS};
+        for (int c = 0; c < candidates.length; c++) {
+            byte[][] extensions = candidates[c];
+            int[] ciphers = candidateCiphers[c];
             int extensionsLength = 0;
             for (byte[] extension : extensions) extensionsLength += extension.length;
-            int[] ciphers = extensions.length == 1
-                    ? new int[] {0x009c, 0x002f} : COMPACT_CIPHERS;
             for (int cipherCount = 1; cipherCount <= ciphers.length; cipherCount++) {
                 // Запись, handshake, version, random, session id, cipher suites,
                 // compression methods и длина extensions — без самого session id.
