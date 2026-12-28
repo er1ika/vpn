@@ -113,6 +113,16 @@ public class TelegramTest {
     }
 
     @Test
+    public void shortHeadersAreIgnored() {
+        for (int n = 0; n < Telegram.HEADER; n++) {
+            byte[] header = new byte[n];
+            assertEquals(0, Telegram.framing(header));
+            assertEquals(0, Telegram.datacenter(ip("149.154.161.7"), header));
+        }
+        assertEquals(2, Telegram.datacenter(ip("149.154.167.51"), new byte[0]));
+    }
+
+    @Test
     public void packets() {
         split(Telegram.ABRIDGED, 40, 4, 126 * 4, 127 * 4, 200_000, 8);
         split(Telegram.INTERMEDIATE, 40, 1, 32 * 1024 - 4, 32 * 1024, 200_001, 8);
@@ -159,6 +169,46 @@ public class TelegramTest {
             bridge.plan(Telegram.MEDIA_DATACENTER, 0, routes, delays); // веб-входа нет
             assertEquals(spare ? 9 : 1, routes.size());
             assertEquals(0, (long) delays.get(0)); // ждать лучшего пути незачем
+        }
+    }
+
+    @Test
+    public void resetClearsResolvedAddresses() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        byte[] firstIp = Packets.intToBytes(EngineConfig.ipToInt("149.154.167.51"));
+        byte[] secondIp = Packets.intToBytes(EngineConfig.ipToInt("149.154.167.52"));
+        TelegramBridge bridge = new TelegramBridge(new EngineConfig(null, true, false), q -> {
+            int call = calls.incrementAndGet();
+            return DnsMessage.answer(q,
+                    java.util.Collections.singletonList(call == 1 ? firstIp : secondIp), 60);
+        }, null, new StrategyMemory(new StrategyStore() {
+            @Override
+            public Map<String, Desync> load() {
+                return new java.util.HashMap<>();
+            }
+
+            @Override
+            public void save(String site, Desync desync) {}
+        }));
+        try {
+            java.lang.reflect.Method addresses =
+                    TelegramBridge.class.getDeclaredMethod("addresses", String.class);
+            addresses.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            List<byte[]> first = (List<byte[]>) addresses.invoke(bridge, "kws2.web.telegram.org");
+            assertArrayEquals(firstIp, first.get(0));
+            addresses.invoke(bridge, "kws2.web.telegram.org");
+            assertEquals(1, calls.get());
+
+            bridge.reset();
+            @SuppressWarnings("unchecked")
+            List<byte[]> afterReset =
+                    (List<byte[]>) addresses.invoke(bridge, "kws2.web.telegram.org");
+            assertEquals(2, calls.get());
+            assertArrayEquals(secondIp, afterReset.get(0));
+        } finally {
+            bridge.close();
         }
     }
 }

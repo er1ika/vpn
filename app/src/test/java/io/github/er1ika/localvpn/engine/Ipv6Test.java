@@ -77,6 +77,51 @@ public class Ipv6Test {
         assertSame(other, ipv6.fromIpv4(other));
     }
 
+    private static byte[] ipv6Packet(byte[] client, byte[] server, int protocol,
+            int sourcePort, int destinationPort, byte flags) {
+        int header = protocol == Packets.PROTO_TCP ? Packets.TCP_HEADER : Packets.UDP_HEADER;
+        byte[] p = new byte[Ipv6.HEADER + header];
+        p[0] = 0x60;
+        Packets.writeShort(p, 4, header);
+        p[6] = (byte) protocol;
+        System.arraycopy(client, 0, p, 8, 16);
+        System.arraycopy(server, 0, p, 24, 16);
+        Packets.writeShort(p, 40, sourcePort);
+        Packets.writeShort(p, 42, destinationPort);
+        if (protocol == Packets.PROTO_TCP) {
+            p[52] = 0x50;
+            p[53] = flags;
+        } else {
+            Packets.writeShort(p, 44, header);
+        }
+        return p;
+    }
+
+    @Test
+    public void sameSourcePortDoesNotMixDnsAndTcp() throws Exception {
+        byte[] client = address("fd6c:7670:6e::1");
+        byte[] tcpServer = address("2001:67c:4e8:f002::a");
+        byte[] dnsServer = address("2001:4860:4860::8888");
+        byte[] tcp = ipv6Packet(client, tcpServer, Packets.PROTO_TCP, 50000, 443,
+                (byte) Packets.SYN);
+        byte[] dns = ipv6Packet(client, dnsServer, Packets.PROTO_UDP, 50000, 53, (byte) 0);
+        Ipv6 ipv6 = new Ipv6();
+        assertEquals(40, ipv6.toIpv4(tcp, tcp.length));
+        assertEquals(28, ipv6.toIpv4(dns, dns.length));
+
+        byte[] tcpReply = Packets.tcp(Packets.readInt(tcp, 16), 443, Packets.readInt(tcp, 12),
+                50000, 7, 8, Packets.ACK, 100, new byte[0], new byte[0], 0, 0);
+        byte[] back = ipv6.fromIpv4(tcpReply);
+        assertArrayEquals(tcpServer, Arrays.copyOfRange(back, 8, 24));
+        assertArrayEquals(client, Arrays.copyOfRange(back, 24, 40));
+
+        byte[] dnsReply = Packets.udp(Packets.readInt(dns, 16), 53, Packets.readInt(dns, 12),
+                50000, new byte[0], 0);
+        byte[] dnsBack = ipv6.fromIpv4(dnsReply);
+        assertArrayEquals(dnsServer, Arrays.copyOfRange(dnsBack, 8, 24));
+        assertArrayEquals(client, Arrays.copyOfRange(dnsBack, 24, 40));
+    }
+
     @Test
     public void ignoresShortAndForeignPackets() throws Exception {
         byte[] p = new byte[100];

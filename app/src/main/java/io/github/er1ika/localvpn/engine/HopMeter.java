@@ -51,8 +51,12 @@ final class HopMeter {
             try {
                 int nearest = nearest(ip, port,
                         Math.max(MIN_WAIT_MS, Math.min(MAX_WAIT_MS, 3 * connectTime + 200)));
-                if (known.size() >= MAX_NETWORKS) known.clear();
-                known.put(network, nearest - 1);
+                // 12 — служебное значение «ни один TTL не ответил», а не измеренный TTL.
+                // Закрытый порт не должен превращаться в постоянный fake TTL=11.
+                if (nearest <= MAX_TTL) {
+                    if (known.size() >= MAX_NETWORKS) known.clear();
+                    known.put(network, nearest - 1);
+                }
             } catch (IOException e) {
                 // Не вышло — останутся обычные значения.
             } finally {

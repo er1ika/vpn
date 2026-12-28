@@ -2,6 +2,8 @@ package io.github.er1ika.localvpn.engine;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -139,6 +141,49 @@ public class DnsServiceTest {
         assertEquals(0, replies.poll(5, TimeUnit.SECONDS)[3] & 0x0f);
         never.countDown();
         service.close();
+    }
+
+    @Test
+    public void clearCacheDropsAnswerFromOldWorker() throws Exception {
+        java.util.concurrent.CountDownLatch firstStarted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseFirst = new java.util.concurrent.CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        DnsService service = new DnsService(q -> {
+            if (calls.incrementAndGet() == 1) {
+                firstStarted.countDown();
+                try {
+                    releaseFirst.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                byte[] old = answer(q, 60);
+                old[old.length - 1] = 1;
+                return old;
+            }
+            byte[] fresh = answer(q, 60);
+            fresh[fresh.length - 1] = 2;
+            return fresh;
+        });
+        LinkedBlockingQueue<byte[]> replies = new LinkedBlockingQueue<>();
+        try {
+            service.handle(query(1, "example.com", 1), replies::add);
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+            service.clearCache();
+            byte[] fresh = replies.poll(5, TimeUnit.SECONDS);
+            assertNotNull("новый ответ", fresh);
+            assertEquals(2, fresh[fresh.length - 1] & 0xff);
+
+            releaseFirst.countDown();
+            // Старый worker не должен прислать второй, устаревший ответ.
+            assertNull(replies.poll(1, TimeUnit.SECONDS));
+            byte[] cached = ask(service, query(3, "example.com", 1));
+            assertEquals(2, cached[cached.length - 1] & 0xff);
+            assertEquals(2, calls.get());
+        } finally {
+            releaseFirst.countDown();
+            service.close();
+        }
     }
 
     @Test

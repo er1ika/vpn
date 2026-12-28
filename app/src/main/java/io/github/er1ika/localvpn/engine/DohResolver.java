@@ -87,6 +87,11 @@ public final class DohResolver implements DnsResolver {
         throw new IOException("DNS не ответил", last);
     }
 
+    @Override
+    public void reset() {
+        preferred = 0;
+    }
+
     private static byte[] post(String url, byte[] query) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(TIMEOUT_MS);

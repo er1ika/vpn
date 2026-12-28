@@ -1,5 +1,6 @@
 package io.github.er1ika.localvpn.engine;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -9,8 +10,11 @@ import java.util.concurrent.ThreadLocalRandom;
 final class ClientHello {
     /** Столько же занимает ClientHello браузеров, которые дополняют его до круглого размера. */
     private static final int FAKE_LENGTH = 517;
-    /** Меньше подделка с самым длинным из наших имён не бывает. */
+    /** Ниже этого размера используется компактный ClientHello с тем же именем. */
     private static final int FAKE_MIN_LENGTH = 340;
+    private static final int[] COMPACT_CIPHERS = {
+        0xc02f, 0xc02b, 0xc030, 0xc02c, 0x1301, 0x1302, 0x1303, 0x009c
+    };
 
     /** Имя сайта в нижнем регистре. */
     final String host;
@@ -97,8 +101,12 @@ final class ClientHello {
      */
     static byte[] fake(String host, int length) {
         ThreadLocalRandom random = ThreadLocalRandom.current();
+        if (length < FAKE_MIN_LENGTH) return compactFake(host, length, random);
         byte[] name = host.getBytes(StandardCharsets.US_ASCII);
-        int size = length < FAKE_MIN_LENGTH ? FAKE_LENGTH : Math.min(length, FAKE_LENGTH);
+        int size = Math.min(length, FAKE_LENGTH);
+        // Короткий хвост не может содержать даже заголовок следующей записи:
+        // лучше увеличить сам ClientHello, чем оставить случайные байты.
+        if (length > FAKE_LENGTH && length - FAKE_LENGTH < 5) size = length;
         ByteBuffer b = ByteBuffer.allocate(size);
         byte[] bytes = new byte[32];
         b.put((byte) 0x16).putShort((short) 0x301).putShort((short) (size - 5));
@@ -134,10 +142,106 @@ final class ClientHello {
             byte[] tail = new byte[rest];
             random.nextBytes(tail);
             byte[] header = {0x17, 3, 3, (byte) (rest - 5 >> 8), (byte) (rest - 5)};
-            if (rest > header.length) System.arraycopy(header, 0, tail, 0, header.length);
+            if (rest >= header.length) System.arraycopy(header, 0, tail, 0, header.length);
             System.arraycopy(tail, 0, result, size, rest);
         }
         return result;
+    }
+
+    /**
+     * Компактный hello для короткого исходного соединения. В полном шаблоне не хватает места,
+     * поэтому выбираем набор расширений, а лишние байты кладём в extension padding.
+     * null означает, что даже минимальный hello с этим именем не помещается.
+     */
+    private static byte[] compactFake(String host, int length, ThreadLocalRandom random) {
+        if (length < 0) return null;
+        byte[] name = host.getBytes(StandardCharsets.US_ASCII);
+        if (name.length > 0xffff) return null;
+        byte[][] extensions = {
+            extension(0, ByteBuffer.allocate(name.length + 5)
+                    .putShort((short) (name.length + 3)).put((byte) 0)
+                    .putShort((short) name.length).put(name).array()),
+            extension(43, new byte[] {4, 3, 4, 3, 3}), // supported_versions
+            extension(10, new byte[] {0, 6, 0, 29, 0, 23, 0, 24}), // supported_groups
+            extension(13, new byte[] {0, 8, 4, 3, 8, 4, 4, 1, 5, 3}) // signature_algorithms
+        };
+        // SNI (первый бит) обязателен; остальные расширения добавляем по мере необходимости.
+        for (int mask = (1 << extensions.length) - 1; mask > 0; mask--) {
+            if ((mask & 1) == 0) continue;
+            int extensionsLength = 0;
+            for (int i = 0; i < extensions.length; i++) {
+                if ((mask & (1 << i)) != 0) extensionsLength += extensions[i].length;
+            }
+            for (int cipherCount = 1; cipherCount <= COMPACT_CIPHERS.length; cipherCount++) {
+                // Запись, handshake, version, random, session id, cipher suites,
+                // compression methods и длина extensions — без самого session id.
+                int fixed = 50 + cipherCount * 2 + extensionsLength;
+                for (int sessionLength = 0; sessionLength <= 32; sessionLength++) {
+                    int rest = length - fixed - sessionLength;
+                    // Padding — отдельное расширение; его header занимает четыре байта.
+                    if (rest < 0 || (rest > 0 && rest < 4)) continue;
+                    return buildCompact(length, mask, extensions, sessionLength,
+                            cipherCount, rest, random);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[] buildCompact(int length, int mask, byte[][] extensions,
+            int sessionLength, int cipherCount, int rest, ThreadLocalRandom random) {
+        byte[] randomBytes = new byte[32];
+        random.nextBytes(randomBytes);
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        putShort(body, 0x0303);
+        body.write(randomBytes, 0, randomBytes.length);
+        body.write(sessionLength);
+        body.write(randomBytes, 0, sessionLength);
+        putShort(body, cipherCount * 2);
+        for (int i = 0; i < cipherCount; i++) putShort(body, COMPACT_CIPHERS[i]);
+        body.write(1); // один метод сжатия
+        body.write(0); // null
+
+        ByteArrayOutputStream extensionBytes = new ByteArrayOutputStream();
+        for (int i = 0; i < extensions.length; i++) {
+            if ((mask & (1 << i)) != 0) {
+                byte[] extension = extensions[i];
+                extensionBytes.write(extension, 0, extension.length);
+            }
+        }
+        if (rest > 0) {
+            int padding = rest - 4;
+            putShort(extensionBytes, 21); // padding
+            putShort(extensionBytes, padding);
+            extensionBytes.write(new byte[padding], 0, padding);
+        }
+        putShort(body, extensionBytes.size());
+        byte[] extensionArray = extensionBytes.toByteArray();
+        body.write(extensionArray, 0, extensionArray.length);
+
+        byte[] hello = body.toByteArray();
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        result.write(0x16);
+        putShort(result, 0x0301);
+        putShort(result, hello.length + 4);
+        result.write(1); // ClientHello
+        result.write(hello.length >>> 16);
+        result.write(hello.length >>> 8);
+        result.write(hello.length);
+        result.write(hello, 0, hello.length);
+        byte[] fake = result.toByteArray();
+        // Не обрезаем сообщение молча: несогласованная длина ломает весь TLS-поток.
+        return fake.length == length ? fake : null;
+    }
+
+    private static byte[] extension(int type, byte[] data) {
+        return ByteBuffer.allocate(data.length + 4).putShort((short) type)
+                .putShort((short) data.length).put(data).array();
+    }
+
+    private static void putShort(ByteArrayOutputStream b, int value) {
+        b.write(value >>> 8);
+        b.write(value);
     }
 
     /** Список двухбайтовых значений, перед которым стоит его длина в байтах. */

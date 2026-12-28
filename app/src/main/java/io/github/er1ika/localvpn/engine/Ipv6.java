@@ -18,8 +18,43 @@ final class Ipv6 {
     /** Соединения с этим адресом движок отклоняет. */
     private static final int REFUSED = EngineConfig.ipToInt(EngineConfig.DNS_ADDRESS);
 
-    /** Адреса приложения и сервера (32 байта) по порту приложения. */
-    private final Map<Integer, byte[]> addresses = new HashMap<>();
+    /** Полный переведённый поток; value — исходные IPv6-адреса приложения и сервера. */
+    private final Map<Key, byte[]> addresses = new HashMap<>();
+
+    /** Обратный пакет содержит переведённые адреса, поэтому ключ строится по ним же. */
+    private static final class Key {
+        final int protocol;
+        final int client;
+        final int server;
+        final int clientPort;
+        final int serverPort;
+
+        Key(int protocol, int client, int server, int clientPort, int serverPort) {
+            this.protocol = protocol;
+            this.client = client;
+            this.server = server;
+            this.clientPort = clientPort;
+            this.serverPort = serverPort;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Key)) return false;
+            Key k = (Key) o;
+            return protocol == k.protocol && client == k.client && server == k.server
+                    && clientPort == k.clientPort && serverPort == k.serverPort;
+        }
+
+        @Override
+        public int hashCode() {
+            int result = protocol;
+            result = 31 * result + client;
+            result = 31 * result + server;
+            result = 31 * result + clientPort;
+            result = 31 * result + serverPort;
+            return result;
+        }
+    }
 
     /** Номер датацентра (отрицательный — для файлов); 0 — адрес не из известных. */
     static int datacenter(byte[] p, int off) {
@@ -71,9 +106,11 @@ final class Ipv6 {
         if (HEADER + segment > length) return 0;
         int datacenter = tcp ? datacenter(p, 24) : 0;
         int server = datacenter == 0 ? REFUSED : Telegram.mainAddress(datacenter);
-        int port = Packets.readShort(p, HEADER);
-        if (!tcp || (p[HEADER + 13] & Packets.SYN) != 0 || !addresses.containsKey(port)) {
-            addresses.put(port, Arrays.copyOfRange(p, 8, 40));
+        int clientPort = Packets.readShort(p, HEADER);
+        int serverPort = Packets.readShort(p, HEADER + 2);
+        Key key = new Key(protocol, CLIENT, server, clientPort, serverPort);
+        if (!tcp || (p[HEADER + 13] & Packets.SYN) != 0 || !addresses.containsKey(key)) {
+            addresses.put(key, Arrays.copyOfRange(p, 8, 40));
         }
         int total = segment + Packets.IP_HEADER;
         System.arraycopy(p, HEADER, p, Packets.IP_HEADER, segment);
@@ -89,9 +126,12 @@ final class Ipv6 {
     /** Обратный перевод; остальные пакеты возвращает как есть. */
     byte[] fromIpv4(byte[] p) {
         if (p[0] >>> 4 != 4 || Packets.readInt(p, 16) != CLIENT) return p;
-        byte[] pair = addresses.get(Packets.readShort(p, Packets.IP_HEADER + 2));
-        if (pair == null) return p;
         int protocol = p[9] & 0xff;
+        Key key = new Key(protocol, CLIENT, Packets.readInt(p, 12),
+                Packets.readShort(p, Packets.IP_HEADER + 2),
+                Packets.readShort(p, Packets.IP_HEADER));
+        byte[] pair = addresses.get(key);
+        if (pair == null) return p;
         int segment = p.length - Packets.IP_HEADER;
         byte[] r = new byte[p.length + SHIFT];
         r[0] = 0x60;

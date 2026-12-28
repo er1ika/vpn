@@ -3,6 +3,7 @@ package io.github.er1ika.localvpn.engine;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -139,6 +140,52 @@ public class ClientHelloTest {
             // Разбор закончен, если дело дошло до выбора сертификата: у тестового сервера его нет.
             assertTrue(e.toString(), e.getMessage().contains("No available authentication scheme")
                     || e.getMessage().contains("no cipher suites in common"));
+        }
+    }
+
+    @Test
+    public void shortFakeHelloHasConsistentLengths() {
+        for (String host : new String[] {"www.google.com", "vk.com"}) {
+            for (int length : new int[] {75, 100, 150, 213, 218, 339}) {
+                byte[] fake = ClientHello.fake(host, length);
+                assertNotNull(host + "/" + length, fake);
+                assertEquals(length, fake.length);
+                assertEquals(length, ClientHello.recordLength(fake, fake.length));
+                ClientHello parsed = ClientHello.parse(fake, fake.length);
+                assertNotNull(parsed);
+                assertEquals(host, parsed.host);
+            }
+        }
+    }
+
+    @Test
+    public void fakeTailStartsWithValidRecordHeader() {
+        for (int length : new int[] {518, 519, 520, 521, 522, 523, 1800}) {
+            byte[] fake = ClientHello.fake("www.google.com", length);
+            int first = ClientHello.recordLength(fake, fake.length);
+            assertTrue(first <= fake.length);
+            if (first == fake.length) continue;
+            int rest = fake.length - first;
+            assertTrue(rest >= 5);
+            assertEquals(0x17, fake[first] & 0xff);
+            assertEquals(rest - 5, Packets.readShort(fake, first + 3));
+        }
+    }
+
+    @Test
+    public void fakeMethodsKeepShortHelloWellFormed() {
+        byte[] hello = ClientHello.fake("www.example.com", 220);
+        ClientHello parsed = ClientHello.parse(hello, hello.length);
+        assertNotNull(parsed);
+        for (Desync desync : new Desync[] {Desync.FAKE, Desync.FAKE_LOCAL, Desync.FAKE_FAR}) {
+            for (Desync.Step step : desync.plan(hello, parsed)) {
+                if (step.fake == null) continue;
+                assertEquals(step.data.length, step.fake.length);
+                assertEquals(step.fake.length,
+                        ClientHello.recordLength(step.fake, step.fake.length));
+                ClientHello fake = ClientHello.parse(step.fake, step.fake.length);
+                assertNotNull(desync.name(), fake);
+            }
         }
     }
 

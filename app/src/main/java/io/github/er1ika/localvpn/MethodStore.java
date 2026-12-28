@@ -2,6 +2,7 @@ package io.github.er1ika.localvpn;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -21,16 +22,34 @@ final class MethodStore implements StrategyStore {
     private static final int MAX_ENTRIES = 1000;
     private static final int VERSION = 6;
     private static final String VERSION_KEY = "version";
+    private static final String UPDATE_KEY = "package_update";
 
     private final Context context;
     private final SharedPreferences prefs;
+    private final long packageUpdateTime;
     private volatile String network = "";
 
     MethodStore(Context context) {
         this.context = context;
         prefs = context.getSharedPreferences("methods", Context.MODE_PRIVATE);
-        if (prefs.getInt(VERSION_KEY, 0) != VERSION) {
-            prefs.edit().clear().putInt(VERSION_KEY, VERSION).apply();
+        packageUpdateTime = readPackageUpdateTime(context);
+        // Новая APK может иметь тот же versionCode, но другие правила подбора способов.
+        // Сбрасываем только этот кэш, а настройки и VPN-движок не трогаем.
+        if (prefs.getInt(VERSION_KEY, 0) != VERSION
+                || (packageUpdateTime != 0
+                    && prefs.getLong(UPDATE_KEY, 0) != packageUpdateTime)) {
+            prefs.edit().clear().putInt(VERSION_KEY, VERSION)
+                    .putLong(UPDATE_KEY, packageUpdateTime).apply();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long readPackageUpdateTime(Context context) {
+        try {
+            return context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return 0; // Не мешаем работе VPN, если пакет внезапно недоступен.
         }
     }
 
@@ -63,7 +82,10 @@ final class MethodStore implements StrategyStore {
         if (desync == null) {
             editor.remove(key);
         } else {
-            if (prefs.getAll().size() >= MAX_ENTRIES) editor.clear().putInt(VERSION_KEY, VERSION);
+            if (prefs.getAll().size() >= MAX_ENTRIES && !prefs.contains(key)) {
+                // Не стираем все подобранные способы из-за одного нового сайта.
+                return;
+            }
             editor.putString(key, desync.name());
         }
         editor.apply();
@@ -74,6 +96,7 @@ final class MethodStore implements StrategyStore {
         // Приложение исключено из VPN, поэтому видит здесь настоящую сеть.
         ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
         Network active = connectivity.getActiveNetwork();
+        if (active == null) return ""; // сеть еще не появилась или уже исчезла
         NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(active);
         if (capabilities != null
                 && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {

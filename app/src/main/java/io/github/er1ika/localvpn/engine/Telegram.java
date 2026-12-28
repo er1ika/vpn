@@ -135,6 +135,7 @@ final class Telegram {
     static int datacenter(int ip, byte[] header) {
         int known = datacenter(ip);
         if (known != 0) return known;
+        if (header.length < HEADER) return 0;
         byte[] open = decryptor(header, false).update(header, 0, HEADER);
         int number = (short) (open[DATACENTER] & 0xff | open[DATACENTER + 1] << 8);
         int positive = Math.abs(number);
@@ -170,6 +171,7 @@ final class Telegram {
 
     /** Вид упаковки пакетов; 0 — это не начало соединения Telegram. */
     static byte framing(byte[] header) {
+        if (header.length < HEADER) return 0;
         byte[] open = decryptor(header, false).update(header, 0, HEADER);
         byte tag = open[TAG];
         for (int i = 1; i < 4; i++) if (open[TAG + i] != tag) return 0;
