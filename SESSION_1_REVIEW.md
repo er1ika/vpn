@@ -44,19 +44,37 @@
 
 ---
 
-## 3. Опасная переделка `HelloSender.advance()` при частичной записи и `sendfile` (`HelloSender.java:64–162` в PR #21)
+## 3. Критическая ошибка в `HelloSender.writeStep()` — `DISORDER`, `MULTI_DISORDER` и `MIXED_DISORDER` навсегда оставляют `TTL = 1` на сокете (`HelloSender.java:90–129` в PR #21, падает CI `Движок на настоящем TUN`)
 
-* **Где:** `app/src/main/java/io/github/er1ika/localvpn/engine/HelloSender.java`, строки 64–162 (коммит `c4ccd85`, PR #21).
+* **Где:** `app/src/main/java/io/github/er1ika/localvpn/engine/HelloSender.java`, строки 90–129 (коммит `c4ccd85`, PR #21).
 * **Что не так:**
-  1. **Двойная пауза при `lost == true` в `writeStep` / `writePending`:**
+  1. **Полная поломка `DISORDER`, `MULTI_DISORDER` и `MIXED_DISORDER` (причина падения джобы `Движок на настоящем TUN` в `52313460973` и `52316130754`):**
+     В исходном коде `main` перед отправкой шага стояло `if (lost) unfinished = step;`.
+     В PR #21 (`c4ccd85`) это убрали из основного цикла и перенесли внутрь `writeStep(step, lost)` **после** `if (!buffer.hasRemaining()) return true;`:
+     ```java
+     private boolean writeStep(Desync.Step step, boolean lost) throws IOException {
+         ByteBuffer buffer = ByteBuffer.wrap(step.data);
+         channel.write(buffer);
+         if (!buffer.hasRemaining()) return true;
+         pendingData = buffer;
+         pendingStep = step;
+         pendingLost = lost;
+         if (lost) unfinished = step; // СЮДА УПРАВЛЕНИЕ НЕ ДОХОДИТ ПРИ ОБЫЧНОЙ ЗАПИСИ!
+         return false;
+     }
+     ```
+     Когда `channel.write(buffer)` записывает весь шаг сразу (`!buffer.hasRemaining() == true`, что происходит почти всегда), **`writeStep` возвращает `true`, НЕ выставив `unfinished = step`!**
+     Для всех шагов `DISORDER`, `MULTI_DISORDER` и `MIXED_DISORDER` (`step.ttl == 1`, `step.fake == null`, `step.urgent == false`) `changeTtl(1)` ставит на сокет `TTL = 1`, `advance()` возвращает `true`, а через 20 мс `unfinished` оказывается `null` — **`control.setTtl(channel, NORMAL_TTL)` НЕ вызывается вообще!**
+     В результате `TTL = 1` остаётся на сокете навсегда: и второй сегмент `ClientHello`, и все TCP-ретрансмиты умирают на первом же роутере. Именно поэтому в CI PR #21 (`52313460973` и `52316130754`) стабильно падает `Движок на настоящем TUN` (`tools/linux-test/run.py`).
+  2. **Двойная пауза при `lost == true` в `writeStep` / `writePending`:**
      В `writeStep(step, lost)` при неполной записи одновременно выставляются `pendingData = buffer`, `pendingLost = true` **и** `unfinished = step`.
      На следующем вызове `advance()` блок `if (pendingData != null)` дописывает остаток, снова присваивает `unfinished = done` и **делает `return true` ДО блока `if (unfinished != null)`**. В результате восстановление `NORMAL_TTL` откладывается ещё на один интервал `PAUSE_MS`, а при повторной неполной записи `unfinished` остаётся висеть между вызовами.
-  2. **Поломка механизма `sendfile()` при частичном `sendFakeMore()`:**
-     Трюк с `sendfile()` в `HelloSender` основан на том, что пакет с `fake` (`www.google.com`) и малым TTL (`ttl = 5`) уходит в сеть сразу, а ровно через `PAUSE_MS` (25 мс) файл на диске перезаписывается настоящими байтами `ClientHello` (`writeFile(unfinished.data)`), чтобы TCP-ретрансмит ядра доставил серверу уже настоящий `ClientHello`.
+  3. **Поломка механизма `sendfile()` при частичном `sendFakeMore()`:**
+     Трюк с `sendfile()` в `HelloSender` основан на том, что пакет с `fake` (`www.google.com`) и малым TTL (`ttl = 5`) уходит в сеть сразу, а ровно через `PAUSE_MS` (20 мс) файл на диске перезаписывается настоящими байтами `ClientHello` (`writeFile(unfinished.data)`), чтобы TCP-ретрансмит ядра доставил серверу уже настоящий `ClientHello`.
      Если `transferTo` переведён в многошаговый цикл через `PAUSE_MS` (`sendFakeMore()`), то первая часть фейка уже ушла в сеть, таймер ретрансмита ядра (RACK/RTO) уже запущен, а в файле всё это время остаётся `fake` (`www.google.com`). Если ядро сделает ретрансмит до перезаписи файла, фейковые байты с `NORMAL_TTL` (или после смены TTL) попадут в поток сервера и гарантированно разрушат TLS-сессию.
 * **Как исправить:**
+  * Обязательно выставлять `if (lost) unfinished = step;` при успешной полной записи в `writeStep(step, lost)` (когда `!buffer.hasRemaining()`), а при частичной записи — выставлять `unfinished = done` только после завершения `writePending()`.
   * Для `sendFake` не растягивать `transferTo` на несколько `PAUSE_MS`-тиков с фейковым файлом.
-  * В `writeStep` не выставлять `unfinished = step` до тех пор, пока `pendingData` не дописан полностью (либо восстанавливать `NORMAL_TTL` сразу после дозаписи в том же вызове).
 
 ---
 
