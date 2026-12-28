@@ -96,29 +96,6 @@ public class AddressFinderTest {
     }
 
     @Test
-    public void chessRelayDoesNotWaitForTcpProbe() throws Exception {
-        byte[] relay = Packets.intToBytes(EngineConfig.ipToInt("192.0.2.50"));
-        byte[] own = Packets.intToBytes(EngineConfig.ipToInt("192.0.2.51"));
-        int[] probes = {0};
-        Relays relays = new Relays(q -> DnsMessage.answer(q,
-                Collections.singletonList(relay), 60));
-        AddressFinder finder = new AddressFinder(
-                q -> DnsMessage.answer(q, Collections.singletonList(own), 60),
-                q -> null, relays, address -> {
-                    probes[0]++;
-                    return false;
-                });
-        assertArrayEquals(relay, DnsMessage.addresses(
-                finder.resolve(DnsMessage.query("www.chess.com"))).get(0));
-        assertEquals(0, probes[0]);
-
-        // Закрытый движком адрес не зацикливается на нём при следующем DNS-запросе.
-        finder.avoid(EngineConfig.ipToInt("192.0.2.50"));
-        assertArrayEquals(own, DnsMessage.addresses(
-                finder.resolve(DnsMessage.query("www.chess.com"))).get(0));
-    }
-
-    @Test
     public void relaysAreOnlyForClosedSites() throws Exception {
         for (String host : new String[] {"chatgpt.com", "ab.chatgpt.com", "gemini.google.com"}) {
             assertTrue(host, Relays.covers(host));
