@@ -80,8 +80,27 @@ public class AddressFinderTest {
         }, null, address -> Arrays.equals(address, expected));
         byte[] response = finder.resolve(DnsMessage.query(host));
         List<byte[]> addresses = DnsMessage.addresses(response);
+        assertEquals(1, addresses.size());
         assertArrayEquals(expected, addresses.get(0));
-        assertTrue("должны остаться запасные адреса", addresses.size() > 1);
+    }
+
+    @Test
+    public void alternativesExcludeClosedAndAvoidedAddresses() throws Exception {
+        byte[] closed = Packets.intToBytes(EngineConfig.ipToInt("162.159.128.233"));
+        byte[] avoided = Packets.intToBytes(EngineConfig.ipToInt("162.159.129.233"));
+        AddressFinder finder = new AddressFinder(
+                q -> DnsMessage.answer(q, Collections.singletonList(closed), 60),
+                q -> {
+                    throw new AssertionError("внешний DNS не нужен");
+                }, null, address -> !Arrays.equals(address, closed));
+        finder.avoid(EngineConfig.ipToInt("162.159.129.233"));
+        List<byte[]> addresses = DnsMessage.addresses(
+                finder.resolve(DnsMessage.query("discord.com")));
+        assertTrue("должны остаться проверенные запасные адреса", addresses.size() > 1);
+        for (byte[] address : addresses) {
+            assertFalse("закрытый адрес попал в ответ", Arrays.equals(closed, address));
+            assertFalse("исключённый адрес попал в ответ", Arrays.equals(avoided, address));
+        }
     }
 
     @Test

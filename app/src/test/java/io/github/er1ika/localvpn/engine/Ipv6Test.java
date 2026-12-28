@@ -123,6 +123,24 @@ public class Ipv6Test {
     }
 
     @Test
+    public void malformedTransportIsIgnored() throws Exception {
+        byte[] client = address("fd6c:7670:6e::1");
+        byte[] server = address("2001:67c:4e8:f002::a");
+        Ipv6 ipv6 = new Ipv6();
+        byte[] shortTcp = ipv6Packet(client, server, Packets.PROTO_TCP, 50000, 443,
+                (byte) Packets.SYN);
+        Packets.writeShort(shortTcp, 4, 0);
+        assertEquals(0, ipv6.toIpv4(shortTcp, shortTcp.length));
+        byte[] badOffset = ipv6Packet(client, server, Packets.PROTO_TCP, 50001, 443,
+                (byte) Packets.SYN);
+        badOffset[52] = 0;
+        assertEquals(0, ipv6.toIpv4(badOffset, badOffset.length));
+        byte[] shortDns = ipv6Packet(client, server, Packets.PROTO_UDP, 50002, 53, (byte) 0);
+        Packets.writeShort(shortDns, 4, 0);
+        assertEquals(0, ipv6.toIpv4(shortDns, shortDns.length));
+    }
+
+    @Test
     public void ignoresShortAndForeignPackets() throws Exception {
         byte[] p = new byte[100];
         p[0] = 0x60;

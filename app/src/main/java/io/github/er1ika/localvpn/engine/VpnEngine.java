@@ -128,6 +128,7 @@ public final class VpnEngine {
             addresses.clear();
             hops.clear();
             dns.clearCache();
+            ipv6.clear();
             telegram.reset();
         });
     }
@@ -253,6 +254,7 @@ public final class VpnEngine {
         } finally {
             for (TcpConnection c : new ArrayList<>(tcp.values())) c.close();
             for (UdpSession s : new ArrayList<>(udp.values())) closeUdp(s);
+            ipv6.clear();
             closeQuietly(selector);
         }
     }
@@ -338,7 +340,8 @@ public final class VpnEngine {
         TcpConnection c = tcp.get(key);
         boolean syn = (flags & (Packets.SYN | Packets.ACK | Packets.RST)) == Packets.SYN;
         if (syn && c != null && !c.isRetransmittedSyn(Packets.readInt(p, t + 4))) {
-            c.close(); // приложение заново использовало тот же порт
+            // toIpv4() уже сохранил адреса нового SYN: старый flow их не должен стереть.
+            c.closeForReplacement(); // приложение заново использовало тот же порт
             c = null;
         }
         if (c != null) {
@@ -350,8 +353,13 @@ public final class VpnEngine {
             tcp.put(key, c);
             connections = tcp.size();
             c.open(p, t, data, now);
-        } else if ((flags & Packets.RST) == 0) {
-            refuse(key, p, t, total - data, flags);
+        } else {
+            try {
+                if ((flags & Packets.RST) == 0) refuse(key, p, t, total - data, flags);
+            } finally {
+                // Соединения для отвергнутого IPv6-потока не будет: временные адреса больше не нужны.
+                if (key.clientIp == Ipv6.CLIENT) ipv6.removeTcp(key);
+            }
         }
     }
 
@@ -452,12 +460,19 @@ public final class VpnEngine {
     }
 
     void remove(FlowKey key, TcpConnection connection) {
-        tcp.remove(key, connection); // старый flow не должен удалить уже новый с тем же портом
+        remove(key, connection, false);
+    }
+
+    void remove(FlowKey key, TcpConnection connection, boolean replacing) {
+        // Старый flow не должен удалить уже новый с тем же портом или его IPv6-адреса.
+        boolean removed = tcp.remove(key, connection);
+        if (removed && !replacing && key.clientIp == Ipv6.CLIENT) ipv6.removeTcp(key);
         connections = tcp.size();
     }
 
     void closeUdp(UdpSession s) {
-        udp.remove(new FlowKey(s.clientIp(), s.clientPort(), 0, 0));
+        // Старая сессия не должна удалить уже созданную замену с тем же клиентским портом.
+        udp.remove(new FlowKey(s.clientIp(), s.clientPort(), 0, 0), s);
         s.close();
     }
 

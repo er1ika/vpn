@@ -828,13 +828,22 @@ final class TcpConnection implements VpnEngine.Selectable {
         }
     }
 
+    /** Закрывает старый flow, чьи адреса уже заменил новый SYN. */
+    void closeForReplacement() {
+        close(true);
+    }
+
     void close() {
+        close(false);
+    }
+
+    private void close(boolean replacing) {
         if (closed) return;
         closed = true;
         closeSender();
         if (channel != null) VpnEngine.closeQuietly(channel);
         unacked.clear();
         toServer.clear();
-        engine.remove(key, this);
+        engine.remove(key, this, replacing);
     }
 }

@@ -210,7 +210,7 @@ public final class AddressFinder implements DnsResolver {
         String source = sourceFor(host);
         Checked<byte[]> known = found.get(source);
         if (known != null && known.fresh(ownGeneration) && known.value.length > 0) {
-            return answer(query, Collections.singletonList(known.value));
+            return answer(query, withAlternatives(known.value, source, ownGeneration));
         }
         byte[] response = null;
         IOException failure = null;
@@ -230,7 +230,7 @@ public final class AddressFinder implements DnsResolver {
         }
         byte[] other = findOther(source, ownGeneration);
         checkGeneration(ownGeneration);
-        if (other.length > 0) return answer(query, withAlternatives(other, source));
+        if (other.length > 0) return answer(query, withAlternatives(other, source, ownGeneration));
         if (response != null) return response;
         throw failure == null ? new IOException("DNS не дал адреса") : failure;
     }
@@ -253,11 +253,10 @@ public final class AddressFinder implements DnsResolver {
     }
 
     /**
-     * Если обычный DNS мёртв, отдаём не один случайный запасной адрес, а небольшой список.
-     * Приложение сможет переключиться на него без нового DNS-запроса. Для остальных сервисов
-     * достаточно одного проверенного адреса.
+     * Если обычный DNS мёртв, отдаём проверенные запасные адреса, исключая закрытые и
+     * помеченные через {@link #avoid(int)}.
      */
-    private static List<byte[]> withAlternatives(byte[] first, String source) {
+    private List<byte[]> withAlternatives(byte[] first, String source, long ownGeneration) {
         List<byte[]> result = new ArrayList<>();
         result.add(first);
         if (!source.equals(YOUTUBE) && !source.equals(DISCORD)) return result;
@@ -265,7 +264,11 @@ public final class AddressFinder implements DnsResolver {
         seen.add(Arrays.toString(first));
         for (String ip : KNOWN.getOrDefault(source, new String[0])) {
             byte[] candidate = ipBytes(ip);
-            if (seen.add(Arrays.toString(candidate))) result.add(candidate);
+            String key = Arrays.toString(candidate);
+            Checked<Boolean> status = reachable.get(key);
+            if (status != null && status.fresh(ownGeneration) && status.value && seen.add(key)) {
+                result.add(candidate);
+            }
             if (result.size() == 4) break;
         }
         return result;

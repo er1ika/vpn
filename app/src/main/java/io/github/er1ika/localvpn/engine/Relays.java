@@ -68,8 +68,8 @@ public final class Relays implements DnsResolver {
 
     private static final long PAUSE_MS = 60_000;
     private static final long DEADLINE_MS = 4_000;
-    /** До секунды ждём другие регионы после первого ответа, чтобы не задерживать сайт сильнее. */
-    private static final long REGION_GRACE_MS = 1_000;
+    /** Немного ждём другие регионы после первого ответа, чтобы не задерживать сайт на секунду. */
+    private static final long REGION_GRACE_MS = 250;
 
     private final List<DnsResolver> resolvers;
     private final ExecutorService workers;

@@ -106,10 +106,19 @@ final class DnsMessage {
         return Packets.readShort(m, questionEnd - 4);
     }
 
-    /** Ключ кэша: имя без учёта регистра, тип и класс. */
+    /**
+     * Ключ кэша: флаги, имя без учёта регистра, тип, класс и дополнительные записи.
+     * Номер транзакции не входит: ответу достаточно совпадения вопроса и параметров запроса.
+     * EDNS Client Subnet, RD/CD и другие поля могут менять ответ, поэтому их нельзя отбрасывать.
+     */
     static String key(byte[] m, int questionEnd) {
-        byte[] q = Arrays.copyOfRange(m, HEADER, questionEnd);
-        for (int i = 0; i < q.length - 4; i++) if (q[i] >= 'A' && q[i] <= 'Z') q[i] += 32;
+        // Начинаем со второго байта: идентификатор транзакции в ключе не нужен, флаги нужны.
+        byte[] q = Arrays.copyOfRange(m, 2, m.length);
+        int questionStart = HEADER - 2;
+        int questionLength = questionEnd - HEADER;
+        for (int i = questionStart; i < questionStart + questionLength - 4; i++) {
+            if (q[i] >= 'A' && q[i] <= 'Z') q[i] += 32;
+        }
         return new String(q, StandardCharsets.ISO_8859_1);
     }
 

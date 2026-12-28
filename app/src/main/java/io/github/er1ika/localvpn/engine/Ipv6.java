@@ -56,6 +56,17 @@ final class Ipv6 {
         }
     }
 
+    /** Забывает переведённый TCP-поток после его закрытия. */
+    void removeTcp(FlowKey key) {
+        addresses.remove(new Key(Packets.PROTO_TCP, key.clientIp, key.serverIp,
+                key.clientPort, key.serverPort));
+    }
+
+    /** Сбрасывает адреса прежней сети при её смене или остановке движка. */
+    void clear() {
+        addresses.clear();
+    }
+
     /** Номер датацентра (отрицательный — для файлов); 0 — адрес не из известных. */
     static int datacenter(byte[] p, int off) {
         int network = Packets.readInt(p, off);
@@ -104,6 +115,16 @@ final class Ipv6 {
         if (!tcp && !dns) return 0;
         int segment = Packets.readShort(p, 4);
         if (HEADER + segment > length) return 0;
+        // Не сохраняем адреса для пакета, который движок всё равно отбросит как повреждённый.
+        if (tcp) {
+            if (segment < Packets.TCP_HEADER) return 0;
+            int header = (p[HEADER + 12] >> 4 & 0x0f) * 4;
+            if (header < Packets.TCP_HEADER || header > segment) return 0;
+        } else {
+            int udpLength = Packets.readShort(p, HEADER + 4);
+            if (segment < Packets.UDP_HEADER || udpLength < Packets.UDP_HEADER
+                    || udpLength > segment) return 0;
+        }
         int datacenter = tcp ? datacenter(p, 24) : 0;
         int server = datacenter == 0 ? REFUSED : Telegram.mainAddress(datacenter);
         int clientPort = Packets.readShort(p, HEADER);

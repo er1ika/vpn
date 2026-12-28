@@ -60,6 +60,20 @@ public class VpnEngineTest {
                 }, cause -> {});
     }
 
+    private static byte[] ipv6Syn(String client, String server) throws Exception {
+        byte[] p = new byte[60];
+        p[0] = 0x60;
+        Packets.writeShort(p, 4, 20);
+        p[6] = Packets.PROTO_TCP;
+        System.arraycopy(java.net.InetAddress.getByName(client).getAddress(), 0, p, 8, 16);
+        System.arraycopy(java.net.InetAddress.getByName(server).getAddress(), 0, p, 24, 16);
+        Packets.writeShort(p, 40, 40000);
+        Packets.writeShort(p, 42, 443);
+        p[52] = 0x50;
+        p[53] = Packets.SYN;
+        return p;
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     public void stopReleasesReaderWhenInboxIsFull() throws Exception {
@@ -198,6 +212,87 @@ public class VpnEngineTest {
             replacement.close();
             assertFalse(tcp.containsKey(key));
         } finally {
+            engine.stop();
+            ((Selector) selectorField.get(engine)).close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void closingIpv6ConnectionForgetsTranslation() throws Exception {
+        VpnEngine engine = newEngine(new PacketTun());
+        Field selectorField = VpnEngine.class.getDeclaredField("selector");
+        selectorField.setAccessible(true);
+        try {
+            Field ipv6Field = VpnEngine.class.getDeclaredField("ipv6");
+            ipv6Field.setAccessible(true);
+            Ipv6 ipv6 = (Ipv6) ipv6Field.get(engine);
+            byte[] p = ipv6Syn("fd6c:7670:6e::1", "2001:67c:4e8:f002::a");
+            assertEquals(40, ipv6.toIpv4(p, p.length));
+            FlowKey key = new FlowKey(Packets.readInt(p, 12), Packets.readShort(p, 20),
+                    Packets.readInt(p, 16), Packets.readShort(p, 22));
+            TcpConnection connection = new TcpConnection(engine, key);
+            Field tcpField = VpnEngine.class.getDeclaredField("tcp");
+            tcpField.setAccessible(true);
+            Map<FlowKey, TcpConnection> tcp = (Map<FlowKey, TcpConnection>) tcpField.get(engine);
+            tcp.put(key, connection);
+            connection.close();
+            byte[] reply = Packets.tcp(key.serverIp, key.serverPort, key.clientIp, key.clientPort,
+                    7, 8, Packets.ACK, 100, new byte[0], new byte[0], 0, 0);
+            assertSame("запись переведённого потока осталась после закрытия", reply,
+                    ipv6.fromIpv4(reply));
+        } finally {
+            engine.stop();
+            ((Selector) selectorField.get(engine)).close();
+        }
+    }
+
+    @Test
+    public void refusedIpv6FlowForgetsTranslation() throws Exception {
+        VpnEngine engine = newEngine(new PacketTun());
+        Field selectorField = VpnEngine.class.getDeclaredField("selector");
+        selectorField.setAccessible(true);
+        try {
+            Field ipv6Field = VpnEngine.class.getDeclaredField("ipv6");
+            ipv6Field.setAccessible(true);
+            Ipv6 ipv6 = (Ipv6) ipv6Field.get(engine);
+            byte[] p = ipv6Syn("fd6c:7670:6e::1", "2606:4700::6810:1");
+            Method handlePacket = VpnEngine.class.getDeclaredMethod("handlePacket",
+                    byte[].class, int.class, long.class);
+            handlePacket.setAccessible(true);
+            handlePacket.invoke(engine, p, p.length, 1L);
+            byte[] reply = Packets.tcp(Packets.readInt(p, 16), 443, Packets.readInt(p, 12),
+                    40000, 0, 1, Packets.RST, 0, new byte[0], new byte[0], 0, 0);
+            assertSame("отмеченный поток остался после отказа", reply, ipv6.fromIpv4(reply));
+        } finally {
+            engine.stop();
+            ((Selector) selectorField.get(engine)).close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void oldUdpSessionCannotRemoveReplacement() throws Exception {
+        VpnEngine engine = newEngine(new PacketTun());
+        Field selectorField = VpnEngine.class.getDeclaredField("selector");
+        selectorField.setAccessible(true);
+        UdpSession old = null;
+        UdpSession replacement = null;
+        try {
+            FlowKey key = new FlowKey(1, 1000, 0, 0);
+            old = new UdpSession(engine, 1, 1000);
+            replacement = new UdpSession(engine, 1, 1000);
+            Field udpField = VpnEngine.class.getDeclaredField("udp");
+            udpField.setAccessible(true);
+            Map<FlowKey, UdpSession> udp = (Map<FlowKey, UdpSession>) udpField.get(engine);
+            udp.put(key, replacement);
+            engine.closeUdp(old);
+            assertSame(replacement, udp.get(key));
+            engine.closeUdp(replacement);
+            assertFalse(udp.containsKey(key));
+        } finally {
+            if (old != null) old.close();
+            if (replacement != null) replacement.close();
             engine.stop();
             ((Selector) selectorField.get(engine)).close();
         }

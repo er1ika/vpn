@@ -71,6 +71,66 @@ public class DnsServiceTest {
         assertEquals(2, calls.get());
     }
 
+    private static byte[] ednsQuery(int id, int option) {
+        byte[] query = query(id, "example.com", 1);
+        query[11] = 1; // additional records: один OPT
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(query, 0, query.length);
+        out.write(0); // корневое имя OPT
+        out.write(0);
+        out.write(DnsMessage.TYPE_OPT);
+        out.write(0x10);
+        out.write(0); // UDP payload size 4096
+        out.write(new byte[4], 0, 4); // TTL
+        out.write(0);
+        out.write(4); // длина options
+        out.write(option);
+        out.write(option + 1);
+        out.write(option + 2);
+        out.write(option + 3);
+        return out.toByteArray();
+    }
+
+    @Test
+    public void cacheSeparatesEdnsOptions() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        DnsService service = new DnsService(q -> {
+            calls.incrementAndGet();
+            byte[] response = answer(query(Packets.readShort(q, 0), "example.com", 1), 60);
+            response[response.length - 1] = (byte) (q[q.length - 4] & 0xff);
+            return response;
+        });
+        byte[] first = ask(service, ednsQuery(1, 10));
+        byte[] second = ask(service, ednsQuery(2, 20));
+        assertEquals(10, first[first.length - 1] & 0xff);
+        assertEquals(20, second[second.length - 1] & 0xff);
+        byte[] cached = ask(service, ednsQuery(3, 10));
+        assertEquals(10, cached[cached.length - 1] & 0xff);
+        assertEquals(2, calls.get());
+        service.close();
+    }
+
+    @Test
+    public void cacheSeparatesRecursionFlags() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        DnsService service = new DnsService(q -> {
+            calls.incrementAndGet();
+            byte[] response = answer(q, 60);
+            response[response.length - 1] = q[2];
+            return response;
+        });
+        byte[] recursive = query(1, "example.com", 1);
+        recursive[2] = 1;
+        byte[] iterative = query(2, "example.com", 1);
+        iterative[2] = 0;
+        byte[] first = ask(service, recursive);
+        byte[] second = ask(service, iterative);
+        assertEquals(1, first[first.length - 1]);
+        assertEquals(0, second[second.length - 1]);
+        assertEquals(2, calls.get());
+        service.close();
+    }
+
     @Test
     public void cacheForgetsOldestNames() throws Exception {
         AtomicInteger calls = new AtomicInteger();
