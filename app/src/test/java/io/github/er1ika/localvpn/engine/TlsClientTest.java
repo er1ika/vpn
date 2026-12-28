@@ -27,8 +27,10 @@ public class TlsClientTest {
             channel = SocketChannel.open(server.getLocalAddress());
             peer = server.accept();
             channel.configureBlocking(false);
+            final SocketChannel clientChannel = channel;
+            final Selector clientSelector = selector;
             assertThrows(IOException.class,
-                    () -> new TlsClient(channel, selector, "exam ple.com"));
+                    () -> new TlsClient(clientChannel, clientSelector, "exam ple.com"));
             try (TlsClient client = new TlsClient(channel, selector, "127.0.0.1")) {
                 assertNotNull(client);
             }

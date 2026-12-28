@@ -166,8 +166,14 @@ final class TlsClient extends Wire {
 
     @Override
     int read(long timeout) throws IOException {
-        // Ответ на пост-рукопожатие не должен оставаться в outgoing навсегда.
-        if (!flushPending(timeout)) return 0;
+        // Ответ на пост-рукопожатие не должен оставаться в outgoing навсегда. Но при timeout == 0
+        // недописанный outgoing не должен запрещать чтение входящих данных: иначе TelegramTunnel
+        // сочтёт туннель замороженным, хотя сервер уже ответил.
+        if (timeout > 0) {
+            if (!flushPending(timeout)) return 0;
+        } else {
+            flush();
+        }
         while (true) {
             int n = unwrap(timeout);
             if (n > 0) {

@@ -41,10 +41,6 @@ final class HelloSender {
     private ByteBuffer pendingData;
     private Desync.Step pendingStep;
     private boolean pendingLost;
-    /** Подделка, отправленная через sendfile не до конца. */
-    private Desync.Step fakeStep;
-    private long fakeSent;
-
     HelloSender(SocketChannel channel, SocketControl control, List<Desync.Step> steps) {
         this(channel, control, new ArrayDeque<>(steps), null);
     }
@@ -63,13 +59,6 @@ final class HelloSender {
 
     /** Возвращает true, если нужна пауза или повтор, и false, если всё отправлено. */
     boolean advance() throws IOException {
-        if (fakeStep != null) {
-            if (!sendFakeMore()) return true;
-            unfinished = fakeStep;
-            fakeStep = null;
-            fakeSent = 0;
-            return true; // следующая пауза — перед восстановлением файла и TTL
-        }
         if (pendingData != null) {
             if (!writePending()) return true;
             Desync.Step done = pendingStep;
@@ -90,13 +79,11 @@ final class HelloSender {
         for (Desync.Step step; (step = steps.poll()) != null; ) {
             boolean lost = step.ttl != 0 && changeTtl(step.ttl);
             if (lost && step.fake != null) {
-                fakeStep = step;
-                fakeSent = 0;
                 openFake(step);
-                if (!sendFakeMore()) return true;
+                // Однократный sendfile: пока файл не перезаписан настоящим ClientHello, растягивать
+                // его на паузы нельзя — ретрансмит ядра может унести подделку с боевым TTL.
+                file.getChannel().transferTo(0, step.fake.length, channel);
                 unfinished = step;
-                fakeStep = null;
-                fakeSent = 0;
                 return true;
             } else if (step.urgent && control != null) {
                 if (lost) unfinished = step;
@@ -123,11 +110,14 @@ final class HelloSender {
     private boolean writeStep(Desync.Step step, boolean lost) throws IOException {
         ByteBuffer buffer = ByteBuffer.wrap(step.data);
         channel.write(buffer);
-        if (!buffer.hasRemaining()) return true;
+        if (!buffer.hasRemaining()) {
+            if (lost) unfinished = step;
+            return true;
+        }
+        // Остаток уйдёт с тем же TTL; unfinished поставим только после полной дозаписи в advance().
         pendingData = buffer;
         pendingStep = step;
         pendingLost = lost;
-        if (lost) unfinished = step; // остаток уйдёт с тем же TTL, восстановим после паузы
         return false;
     }
 
@@ -154,13 +144,6 @@ final class HelloSender {
         writeFile(step.fake);
     }
 
-    /** Досылает подделку через sendfile; false — вызов нужно повторить. */
-    private boolean sendFakeMore() throws IOException {
-        long sent = file.getChannel().transferTo(fakeSent, fakeStep.fake.length - fakeSent, channel);
-        fakeSent += sent;
-        return fakeSent == fakeStep.fake.length;
-    }
-
     private void writeFile(byte[] data) throws IOException {
         FileChannel target = file.getChannel();
         ByteBuffer source = ByteBuffer.wrap(data);
@@ -172,6 +155,6 @@ final class HelloSender {
         file = null;
         pendingData = null;
         pendingStep = null;
-        fakeStep = null;
+        pendingLost = false;
     }
 }

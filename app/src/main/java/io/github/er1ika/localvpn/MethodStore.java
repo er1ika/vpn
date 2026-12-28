@@ -11,6 +11,7 @@ import android.net.RouteInfo;
 import android.telephony.TelephonyManager;
 import io.github.er1ika.localvpn.engine.Desync;
 import io.github.er1ika.localvpn.engine.StrategyStore;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -56,6 +57,7 @@ final class MethodStore implements StrategyStore {
     @Override
     public Map<String, Desync> load() {
         network = describeNetwork();
+        if (network.isEmpty()) return Collections.emptyMap();
         String prefix = network + "|";
         Map<String, Desync> result = new HashMap<>();
         for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
@@ -77,8 +79,10 @@ final class MethodStore implements StrategyStore {
 
     @Override
     public void save(String site, Desync desync) {
+        String current = networkKey();
+        if (current.isEmpty()) return; // сеть ещё не определилась: ключ "|site" никто не прочитает
         SharedPreferences.Editor editor = prefs.edit();
-        String key = networkKey() + "|" + site;
+        String key = current + "|" + site;
         if (desync == null) {
             editor.remove(key);
         } else {

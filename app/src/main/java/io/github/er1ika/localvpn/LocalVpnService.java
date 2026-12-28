@@ -59,6 +59,8 @@ public final class LocalVpnService extends VpnService {
     private volatile Network network;
     /** Сеть появилась, но её адреса ещё не известны. Используется только в потоке обратных вызовов. */
     private boolean networkChanged;
+    /** Движок уже получил первую сеть и загрузил для неё способы. */
+    private volatile boolean networkLoadedByEngine;
     /**
      * Адреса IPv4 в этой сети. Мобильный оператор может сменить адрес, не меняя сеть, и старые
      * соединения тогда мертвы. Временные адреса IPv6 меняются постоянно, на них не смотрим.
@@ -99,12 +101,13 @@ public final class LocalVpnService extends VpnService {
                 }
                 boolean moved = addressesChanged(now, addresses);
                 addresses = now;
-                if (!networkChanged && !moved) return;
-                networkChanged = false;
-                boolean first = network == null;
+                if (!networkChanged && !moved && networkLoadedByEngine) return;
                 network = changed;
                 VpnEngine current = engine;
-                if (current == null) return;
+                if (current == null) return; // первую загрузку движку ещё предстоит сделать
+                boolean first = !networkLoadedByEngine;
+                networkLoadedByEngine = true;
+                networkChanged = false;
                 if (first) current.reloadStrategies();
                 else current.onNetworkChanged();
             }
@@ -205,6 +208,12 @@ public final class LocalVpnService extends VpnService {
         if (previous == null) startedAt = SystemClock.elapsedRealtime();
         else previous.stop();
         error = null;
+        if (network != null && !networkLoadedByEngine) {
+            // Колбэк сети пришёл до старта движка: первую загрузку делаем сейчас, а не теряем её.
+            networkLoadedByEngine = true;
+            networkChanged = false;
+            next.reloadStrategies();
+        }
     }
 
     private Builder builder(Settings settings) {
